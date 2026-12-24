@@ -35,7 +35,7 @@ describe('Dynamo Lab desktop surface contract', () => {
   it('exposes the overlay preference and the live hotkey in Settings', () => {
     expect(desktop).toContain('id="setting-overlay-auto-show"');
     expect(desktop).toContain('setOverlayAutoShow?.(this.checked)');
-    expect(desktop).toContain('openHotkeySettings?.()');
+    expect(desktop).toContain('id="change-hotkey"');
     // Asserted by name as well as by the generic handler sweep: that sweep
     // derives its names *from* the markup, so deleting this whole row would
     // shrink the sweep's input and still pass.
@@ -222,7 +222,7 @@ describe('Dynamo Lab release manifest contract', () => {
     // fact never applied. See the manifest schema check.
     expect(manifest.data.windows.in_game.start_position.top).toBe(OVERLAY_TOP_OFFSET);
     expect(manifest.data.game_targeting.game_ids).toEqual([24482]);
-    expect(manifest.permissions).toEqual(['GameInfo', 'Hotkeys']);
+    expect(manifest.permissions).toEqual(['GameInfo', 'Hotkeys', 'Extensions', 'Streaming', 'Profile']);
     expect(Object.keys(manifest.data.hotkeys))
       .toEqual(['toggle_overlay', 'show_desktop_build', 'reset_desktop_build']);
   });

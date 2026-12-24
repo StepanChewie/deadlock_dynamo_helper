@@ -1,6 +1,6 @@
 {
   "name": "@dynamo-lab/overwolf-client",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "private": true,
   "description": "Statlocker Adaptive recommendations in the classic V8-style HUD",
   "scripts": {

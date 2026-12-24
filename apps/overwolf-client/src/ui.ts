@@ -624,11 +624,13 @@ export function syncOverlayAutoShowPreference(): void {
   }
 }
 
-export type HotkeyName = 'toggle_overlay' | 'show_desktop_build';
+export type HotkeyName = import('./native-hotkeys').Action;
 
 const HOTKEY_LABEL_TARGETS: ReadonlyArray<readonly [HotkeyName, string]> = [
   ['toggle_overlay', 'hint-hotkey-toggle'],
   ['show_desktop_build', 'hint-hotkey-desktop'],
+  ['toggle_overlay','onboarding-toggle'],
+  ['toggle_overlay','ingame-toggle'],
 ];
 
 /**
@@ -645,8 +647,8 @@ export function renderHotkeyBindings(bindings: Partial<Record<HotkeyName, string
     if (!binding) continue;
 
     setText(id, binding);
-    if (name === 'toggle_overlay') {
-      setText('setting-hotkey', binding);
-    }
   }
+  const selected = (document.getElementById('hotkey-action') as HTMLSelectElement | null)?.value || 'toggle_overlay';
+  const current = bindings[selected as HotkeyName];
+  if (current) setText('setting-hotkey',current);
 }

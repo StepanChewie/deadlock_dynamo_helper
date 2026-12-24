@@ -807,12 +807,17 @@
         background: var(--kind);
       }
 
-      /* Invisible Overwolf ad container in bottom-left corner */
-      #ow-ad-container {
-        margin-top: auto;
-        width: 100%;
-        min-height: 250px;
-      }
+      .ad-footer { flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 4px 0; border-top: 1px solid var(--line); background: transparent; }
+      .ad-footer small { color: var(--text); font-size: 10px; }
+      #ow-ad-container { width: 400px; height: 60px; flex: none; }
+      .caption-controls { display: flex; gap: 3px; }
+      .caption-controls button { min-width: 28px; padding: 4px; }
+      .topbar { user-select: none; }
+      .hotkey-row, .hotkey-control { flex-wrap: wrap; min-width: 0; }
+      .hotkey-control { flex: 0 1 auto; }
+      #hotkey-status { flex-basis: 100%; font-size: 12px; color: var(--muted); }
+      #hotkey-status:empty { display: none; }
+      #hotkey-action { max-width: 100%; }
 
       #console { display: none; }
 
@@ -822,8 +827,7 @@
         .app-nav { padding: 12px 8px; }
         .brand span,
         .nav-item span,
-        .nav-item small,
-        #ow-ad-container { display: none; }
+        .nav-item small { display: none; }
         .nav-item { align-items: center; padding: 8px 4px; }
         .nav-item.is-active { background: rgba(228, 162, 77, 0.14); }
         .build-workspace,
@@ -847,7 +851,6 @@
           <button type="button" id="nav-build" class="nav-item is-active" aria-current="page" onclick="overwolf.windows.getMainWindow().showWorkspace?.('build')"><span>Live Build</span><small>Active</small></button>
           <button type="button" id="nav-settings" class="nav-item" onclick="overwolf.windows.getMainWindow().showWorkspace?.('settings')"><span>Settings</span><small>Overlay, support, status</small></button>
         </nav>
-        <div id="ow-ad-container" aria-hidden="true"></div>
       </aside>
 
       <main class="workspace">
@@ -856,6 +859,7 @@
           <div class="topbar-actions">
             <span id="status" class="connection-state" aria-live="polite"></span>
             <button id="refresh-build" type="button" class="refresh-button" onclick="overwolf.windows.getMainWindow().refreshBuild?.()">Refresh</button>
+            <span class="caption-controls"><button class="settings-button" id="window-minimize" title="Minimize window" aria-label="Minimize window">−</button><button class="settings-button" id="window-maximize" title="Maximize window" aria-label="Maximize window">□</button><button class="settings-button" id="window-close" title="Close app" aria-label="Close app">×</button></span>
           </div>
         </header>
 
@@ -897,14 +901,16 @@
               <input type="checkbox" id="setting-overlay-auto-show" class="settings-toggle" onchange="overwolf.windows.getMainWindow().setOverlayAutoShow?.(this.checked)" />
             </div>
 
-            <div class="settings-row">
+            <div class="settings-row hotkey-row">
               <span class="settings-label">
-                <span>Overlay hotkey</span>
-                <small>The shortcut that shows and hides the in-game overlay.</small>
+                <label for="hotkey-action">Keyboard shortcuts</label>
+                <small>Choose an action, then press Change.</small>
               </span>
-              <span class="settings-control">
+              <span class="settings-control hotkey-control">
+                <select id="hotkey-action"><option value="toggle_overlay">Toggle overlay</option><option value="show_desktop_build">Show build window</option><option value="reset_desktop_build">Reset window position</option></select>
                 <kbd id="setting-hotkey">Ctrl+Shift+D</kbd>
-                <button type="button" class="settings-button" onclick="overwolf.windows.getMainWindow().openHotkeySettings?.()">Change</button>
+                <button type="button" class="settings-button" id="change-hotkey">Change</button>
+                <small id="hotkey-status" role="status" aria-live="polite"></small>
               </span>
             </div>
 
@@ -946,7 +952,7 @@
             <pre id="diagnostic-summary" class="diagnostic-summary" aria-label="Diagnostic summary"></pre>
 
             <p class="support-privacy">
-              <strong>Privacy.</strong> Dynamo Lab sends the current match state to its server so it can build a purchase route: the raw game events Overwolf reports, the match id, and your Steam ID. The post-match feedback you send is stored without any account or player identifier, and it is never used to train the recommendation model. There is no account and no sign-in. Item artwork is loaded from <code>unpkg.com</code>, a third-party CDN. The diagnostics block above is only copied when you press the button.
+              <strong>Privacy.</strong> Dynamo Lab sends the current match state to its server so it can build a purchase route: the raw game events Overwolf reports, the match id, and your Steam ID. The post-match feedback you send is stored without any account or player identifier, and it is never used to train the recommendation model. There is no account and no sign-in. The desktop window uses Overwolf Ads; Dynamo Lab does not pass match or player IDs to the ad SDK. There are no in-game ads. Item artwork is loaded from <code>unpkg.com</code>, a third-party CDN. The diagnostics block above is only copied when you press the button.
             </p>
 
             <p class="support-legal">
@@ -959,6 +965,8 @@
       </main>
     </div>
 
+    <aside class="ad-footer" aria-label="Advertisement"><small>Advertisement</small><div id="ow-ad-container"></div></aside>
+
     <div id="first-run" class="first-run" role="dialog" aria-modal="true" aria-labelledby="first-run-title-1" hidden>
       <div class="first-run-card">
         <section id="first-run-step-1">
@@ -967,7 +975,7 @@
             <li>Launch Deadlock.</li>
             <li>Enter a match.</li>
             <li>Dynamo Lab detects your hero and inventory automatically.</li>
-            <li>Dynamo Lab builds your route in the background — press <kbd>Ctrl+Shift+D</kbd> to open the overlay and see it.</li>
+            <li>Dynamo Lab builds your route in the background — press <kbd id="onboarding-toggle">Ctrl+Shift+D</kbd> to open the overlay and see it.</li>
           </ol>
           <div class="first-run-actions">
             <button type="button" class="first-run-secondary" onclick="overwolf.windows.getMainWindow().dismissFirstRunGuide?.()">Skip</button>

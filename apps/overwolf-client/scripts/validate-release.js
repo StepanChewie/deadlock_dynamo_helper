@@ -63,7 +63,7 @@ for (const field of [
   );
 }
 
-for (const permission of ['GameInfo', 'Hotkeys']) {
+for (const permission of ['GameInfo', 'Hotkeys', 'Extensions', 'Streaming', 'Profile']) {
   assert(
     Array.isArray(manifest.permissions) && manifest.permissions.includes(permission),
     `Manifest permission ${permission} is required.`,
@@ -101,6 +101,11 @@ assert(
   ),
   'A Deadlock GameLaunch event is required.',
 );
+
+for (const [name, windowConfig] of Object.entries(manifest.data?.windows ?? {})) {
+  if(windowConfig.desktop_only) assert(windowConfig.native_window === true, name + ' desktop windows must use native CEF.');
+  if(windowConfig.in_game_only) assert(windowConfig.native_window !== true, name + ' overlays must not use native CEF.');
+}
 
 const externalMatches = manifest.data?.externally_connectable?.matches;
 assert(

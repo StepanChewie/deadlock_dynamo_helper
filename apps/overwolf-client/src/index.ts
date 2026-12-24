@@ -1,3 +1,6 @@
+import { gameBindings, setupHotkeyEditor } from './native-hotkeys';
+import { startDesktopAd } from './desktop-ad';
+import { setupDesktopChrome } from './desktop-chrome';
 import { LiveEventBuffer } from './overwolf/live-event-buffer';
 import {
   listenOverwolfEvents,
@@ -25,12 +28,6 @@ import {
 
 const clientId = `client-${Math.random().toString(36).substring(2, 8)}`;
 const apiBaseUrl = 'https://aboba-telegramovich.duckdns.org';
-/**
- * Deep link into Overwolf's Overlay & Hotkeys window, focused on the in-game
- * overlay binding. The `hotkey` value must be the manifest hotkey name; the
- * link cannot reach Overwolf's own hotkeys or another app's.
- */
-const HOTKEY_SETTINGS_URL = 'overwolf://settings/games-overlay?hotkey=toggle_overlay';
 const ow = (window as any).overwolf;
 
 if (ow?.windows) {
@@ -45,12 +42,13 @@ if (ow?.windows) {
       return;
     }
 
-    initializeBackgroundWindow();
+    initializeBackgroundWindow(windowResult.window.id);
   });
 }
 
 function initializeInGameWindow(windowId: string): void {
   ui.logConsole('In-game Dynamo Lab overlay loaded.');
+  watchHotkeyBindings();
 
   const mainWindow = ow.windows.getMainWindow() as any;
 
@@ -124,7 +122,10 @@ function initializeInGameWindow(windowId: string): void {
   }
 }
 
-function initializeBackgroundWindow(): void {
+function initializeBackgroundWindow(windowId: string): void {
+  setupDesktopChrome(ow.windows, windowId);
+  setupHotkeyEditor(ow.settings?.hotkeys, refreshHotkeyBindings);
+  startDesktopAd(ow, windowId);
   ui.logConsole(`Initializing background controller for clientId: ${clientId}`);
 
   const mainWindow = ow.windows.getMainWindow() as any;
@@ -138,17 +139,6 @@ function initializeBackgroundWindow(): void {
   };
   mainWindow.openExternal = ui.openExternal;
   mainWindow.showWorkspace = ui.showWorkspace;
-  /**
-   * Opens Overwolf's own Overlay & Hotkeys window, focused on our binding.
-   *
-   * The documented mechanism is the `overwolf://settings/games-overlay` URL.
-   * It goes out through `openExternal` rather than as an `<a href>`: every
-   * window declares `block_top_window_navigation` and `popup_blocker`, so an
-   * in-app link is blocked on purpose and would silently do nothing.
-   */
-  mainWindow.openHotkeySettings = (): void => {
-    ui.openExternal(HOTKEY_SETTINGS_URL);
-  };
   mainWindow.resetBuildWindowPosition = resetDesktopBuildWindow;
   /**
    * Persists the Settings toggle and re-reads it back into the checkbox.
@@ -538,7 +528,7 @@ function readWindowSize(): WindowSize | null {
  *
  * Deliberately *not* "move it to the primary monitor", which is what the hotkey
  * used to claim. Overwolf's monitor enumeration needs the `DesktopStreaming`
- * permission, and this app declares only `GameInfo` and `Hotkeys` — taking a
+ * permission, which this app does not request — taking a
  * screen-capture-sounding permission for a window-reset key is not a trade
  * worth making. The DOM Screen API already reports the working area of the
  * display the window is on, which is what recovery actually needs.
@@ -584,7 +574,7 @@ function resetDesktopBuildWindow(): void {
 }
 
 /**
- * Mirrors Overwolf's live hotkey bindings into the two places that name them.
+ * Mirrors Overwolf's live hotkey bindings into the surfaces that name them.
  *
  * `binding` arrives already formatted ("Ctrl+Shift+D"), so no virtual-key table
  * is needed here. Hotkeys are declared at app level, but a game-targeted app can
@@ -596,41 +586,14 @@ function refreshHotkeyBindings(): void {
       return;
     }
 
-    const games = result.games && typeof result.games === 'object' ? result.games : {};
-    const assigned: any[] = [
-      ...(Array.isArray(result.globals) ? result.globals : []),
-      ...Object.values(games as Record<string, unknown>).flatMap((entries) =>
-        (Array.isArray(entries) ? entries : []),
-      ),
-    ];
-
-    const bindings: Partial<Record<ui.HotkeyName, string>> = {};
-    for (const entry of assigned) {
-      const name = readHotkeyName(entry?.name);
-      if (!name) {
-        continue;
-      }
-
-      const binding = typeof entry?.binding === 'string' ? entry.binding.trim() : '';
-      if (binding) {
-        bindings[name] = binding;
-      }
-    }
-
-    ui.renderHotkeyBindings(bindings);
+    ui.renderHotkeyBindings(gameBindings(result));
   });
-}
-
-/** Narrows a reported hotkey name to the two the desktop surface displays. */
-function readHotkeyName(value: unknown): ui.HotkeyName | null {
-  return value === 'toggle_overlay' || value === 'show_desktop_build' ? value : null;
 }
 
 /**
  * Keeps the displayed hotkeys honest after a rebind.
  *
- * The player changes the binding in Overwolf's own settings window, so the
- * change event is the only signal that the displayed value went stale.
+ * The native editor or Overwolf Settings may change a binding in another window.
  */
 function watchHotkeyBindings(): void {
   refreshHotkeyBindings();

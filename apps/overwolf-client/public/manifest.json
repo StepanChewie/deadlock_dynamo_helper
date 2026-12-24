@@ -3,7 +3,7 @@
   "type": "WebApp",
   "meta": {
     "name": "Dynamo Lab",
-    "version": "0.1.15",
+    "version": "0.1.16",
     "minimum-overwolf-version": "0.197.0",
     "minimum-gep-version": "305.0",
     "author": "StepanChewbacca",
@@ -16,7 +16,10 @@
   },
   "permissions": [
     "GameInfo",
-    "Hotkeys"
+    "Hotkeys",
+    "Extensions",
+    "Streaming",
+    "Profile"
   ],
   "data": {
     "game_targeting": {
@@ -66,7 +69,8 @@
         "min_size": {
           "width": 860,
           "height": 520
-        }
+        },
+        "native_window": true
       },
       "in_game": {
         "file": "in_game.html",
