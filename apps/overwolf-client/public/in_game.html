@@ -183,10 +183,11 @@
         min-width: 0;
       }
 
+      /* Below the route: it grows the overlay downwards and leaves the rows in place. */
       #rec-update-note {
         display: none;
         align-items: center;
-        margin-bottom: 8px;
+        margin-top: 8px;
         padding: 6px 8px;
         border: 1px solid rgba(228, 162, 77, 0.35);
         border-radius: 3px;
@@ -357,8 +358,8 @@
 
       <section id="guide-active">
         <div id="situational-recommendation-panel">
-          <div id="rec-update-note"></div>
           <div id="rec-plan" aria-label="Five-item purchase route" data-route-limit="5"></div>
+          <div id="rec-update-note" role="status"></div>
         </div>
       </section>
     </main>

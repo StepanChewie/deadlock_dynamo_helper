@@ -39,6 +39,7 @@ class FakeElement {
   checked = false;
   style: Record<string, string> = {};
   children: FakeElement[] = [];
+  parent?: FakeElement;
   attributes = new Map<string, string>();
 
   constructor(readonly tagName = 'DIV') {}
@@ -65,6 +66,19 @@ class FakeElement {
 
   replaceChildren(...children: FakeElement[]): void {
     this.children = children;
+    for (const child of children) child.parent = this;
+  }
+
+  insertBefore(child: FakeElement, before: FakeElement | null): void {
+    child.remove();
+    child.parent = this;
+    this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, child);
+  }
+
+  remove(): void {
+    const siblings = this.parent?.children;
+    siblings?.splice(siblings.indexOf(this), 1);
+    this.parent = undefined;
   }
 
   setAttribute(name: string, value: string): void {
@@ -285,6 +299,38 @@ describe('adaptive recommendation UI state', () => {
     expect(flatText(rows[0])).toContain('800');
     expect(flatText(rows[0])).toContain('WEAPON');
     expect(elements.get('overlay-preview-plan')?.children).toHaveLength(5);
+  });
+
+  it('keeps the rendered rows when an update carries the same items', () => {
+    showAdaptiveRecommendation(fiveItemRecommendation());
+    const before = [...(elements.get('rec-plan')?.children ?? [])];
+
+    const repeated = fiveItemRecommendation();
+    repeated.planActions[0].planActionId = 'decision-b:1';
+    showAdaptiveRecommendation(repeated);
+
+    const after = elements.get('rec-plan')?.children ?? [];
+    expect(after).toHaveLength(5);
+    after.forEach((row, index) => expect(row).toBe(before[index]));
+    expect(after[0].attributes.get('data-plan-action-id')).toBe('decision-b:1');
+  });
+
+  it('moves the remaining rows up when the current item is bought', () => {
+    showAdaptiveRecommendation(nineItemRecommendation());
+    const before = [...(elements.get('rec-plan')?.children ?? [])];
+
+    const next = nineItemRecommendation();
+    next.planActions = next.planActions.slice(1);
+    next.planActions[0].status = 'READY';
+    next.nextAction = next.planActions[0].action;
+    showAdaptiveRecommendation(next);
+
+    const after = elements.get('rec-plan')?.children ?? [];
+    expect(after).toHaveLength(5);
+    expect(after.slice(0, 4)).toEqual(before.slice(1));
+    after.slice(0, 4).forEach((row, index) => expect(row).toBe(before[index + 1]));
+    expect(after[0].attributes.get('data-current')).toBe('true');
+    expect(after[1].attributes.get('data-current')).toBe('false');
   });
 
   it('renders the whole build when the desktop container asks for every step', () => {
