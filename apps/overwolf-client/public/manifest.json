@@ -3,7 +3,7 @@
   "type": "WebApp",
   "meta": {
     "name": "Dynamo Lab",
-    "version": "0.1.19",
+    "version": "0.1.20",
     "minimum-overwolf-version": "0.197.0",
     "minimum-gep-version": "305.0",
     "author": "StepanChewbacca",
