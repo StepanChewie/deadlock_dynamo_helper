@@ -1,6 +1,15 @@
 # Пакет для подачи в Overwolf Appstore
 
-**Обновление 0.1.18:** историческая переписка о бесплатном релизе ниже устарела. После QA добавлен баннер Overwolf Ads в desktop-окне; приложение остаётся бесплатным. Не используйте старый текст заявки. Перед повторной подачей пройдите [проверку 0.1.18](overwolf-qa-018.md).
+**Обновление 0.1.19:** для повторной подачи берите текст из раздела «Повторная подача» ниже. Разделы 0 и 1 — история бесплатного релиза, в форму их не копировать. Перед подачей пройдите [проверку 0.1.19](overwolf-qa-019.md).
+
+## Повторная подача 0.1.19
+
+> This is a resubmission of Dynamo Lab after your QA report for version 0.1.15.
+>
+> - **Monetization (Critical):** we integrated Overwolf Ads. A 300x250 unit is shown at the bottom of the left sidebar of the desktop window. Ads never run on the Settings page or in the in-game overlay. The app remains free.
+> - **native_window (Critical):** the `desktop_only` window now has `native_window: true`, with its own draggable top bar and minimize, maximize and close buttons.
+> - **Hotkey rebind (Critical):** hotkeys can now be changed in Settings > Keyboard shortcuts. Choose an action, press Change, then press the new combination. Conflicts are reported and Escape cancels.
+> - **Uninstall survey (Low):** uninstalling the app opens a short optional survey in the default browser.
 
 Готовые тексты и разбор одного противоречия, которое надо снять **до** подачи.
 
@@ -132,12 +141,8 @@ QA просит описать каждое окно **текстом и скр�
 
 ### Рекламный контейнер
 
-`#ow-ad-container` — в **левом сайдбаре окна desktop, внизу слева**, под навигацией, зарезервировано
-250 px по высоте. Скрыт при ширине меньше 1280 px.
-
-**Что писать в форму:** он **пустой в v1, рекламная сеть к нему не подключена** — приложение
-бесплатное и без монетизации. Это тот же вопрос, что и в разделе 0, и формулировать его надо
-честно, а не умалчивать: ревьюер всё равно откроет окно и увидит пустое место.
+`#ow-ad-container` — 300×250, в **левом сайдбаре окна desktop, внизу**, под навигацией. Баннер Overwolf Ads
+показывается на экране Live Build. На Settings и в игровом оверлее рекламы нет.
 
 ---
 

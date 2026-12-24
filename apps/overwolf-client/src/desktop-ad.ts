@@ -92,7 +92,7 @@ export function startDesktopAd(ow: any, id: string): void {
       attributeFilter: ['hidden', 'class'],
     }),
   );
-  // The shared content slot remains active across Build/Matches, but entering
+  // The slot belongs to the build page; entering
   // Settings stops the SDK instance. Re-entering content must wait for a new
   // intersection check, not reuse stale visibility from before Settings.
   let sidebarHidden = sidebar.hidden;
