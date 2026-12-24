@@ -9,6 +9,7 @@ import { Hero } from './entities/hero.entity';
 import { ItemComponent } from './entities/item-component.entity';
 import { Item } from './entities/item.entity';
 import { getDeadlockApiRequestConfig } from './deadlock-api-request';
+import { registerReferenceHeroes, registerReferenceItems } from './reference-names';
 import { HERO_REFERENCE_SEED, ITEM_REFERENCE_SEED } from './reference-data.seed';
 
 @Injectable()
@@ -59,8 +60,9 @@ export class ReferenceDataImportService implements OnModuleInit {
       const latestClientVersion = availableClientVersions[availableClientVersions.length - 1];
       if (!latestClientVersion) return;
 
-      const assets = await this.fetchAssets(latestClientVersion);
+      const assets = await this.fetchAssets('items', latestClientVersion);
       if (assets.length === 0) return;
+      await this.refreshReferenceNames(assets, latestClientVersion);
 
       const catalog = await this.recommendationCatalogContentService.importAssetsSnapshot({
         assets,
@@ -126,12 +128,29 @@ export class ReferenceDataImportService implements OnModuleInit {
   // The assets payload is untyped upstream and `syncItemsFromAssets` narrows it field by
   // field, so the element type stays loose here — the same shape axios handed back before
   // this was extracted.
-  private async fetchAssets(clientVersion: number): Promise<any[]> {
-    const response = await axios.get('https://api.deadlock-api.com/v1/assets/items', {
+  private async fetchAssets(kind: 'items' | 'heroes', clientVersion: number): Promise<any[]> {
+    const response = await axios.get(`https://api.deadlock-api.com/v1/assets/${kind}`, {
       ...getDeadlockApiRequestConfig(),
       params: { client_version: clientVersion },
     });
     return Array.isArray(response.data) ? response.data : [];
+  }
+
+  /**
+   * Statlocker names heroes and items instead of giving ids, and the hero pool is
+   * walked by id. Both follow the assets here; without the hero list the known
+   * names stay in use, so its failure must not stop the item catalog.
+   */
+  private async refreshReferenceNames(itemAssets: readonly unknown[], clientVersion: number): Promise<void> {
+    registerReferenceItems(itemAssets);
+    try {
+      const added = registerReferenceHeroes(await this.fetchAssets('heroes', clientVersion));
+      if (added.length > 0) {
+        this.logger.log(`New heroes: ${added.map((hero) => `${hero.name} (${hero.id})`).join(', ')}`);
+      }
+    } catch (error) {
+      this.logger.warn(`Hero list refresh failed: ${(error as Error).message}`);
+    }
   }
 
   private async syncItemsFromAssets() {
@@ -142,10 +161,11 @@ export class ReferenceDataImportService implements OnModuleInit {
         throw new Error('Deadlock API returned no available client versions');
       }
       await this.itemCatalogImportService.importCatalogs({ clientVersions: [latestClientVersion] });
-      const assets = await this.fetchAssets(latestClientVersion);
+      const assets = await this.fetchAssets('items', latestClientVersion);
       if (assets.length === 0) {
         return;
       }
+      await this.refreshReferenceNames(assets, latestClientVersion);
 
       const catalog = await this.recommendationCatalogContentService.importAssetsSnapshot({
         assets,

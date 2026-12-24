@@ -260,4 +260,23 @@ describe('StatlockerNormalizerService', () => {
       },
     }, '676255623445218601')).toThrow(StatlockerDatasetValidationError);
   });
+
+  it('skips anonymous leaderboard rows instead of losing the hero', () => {
+    const service = new StatlockerNormalizerService();
+
+    const leaderboard = service.normalizeHeroLeaderboard({
+      leaderboard: [
+        { accountId: 501, rank: 1 },
+        // As served for Solomon on 2026-12-24, name "Anonymous User".
+        { accountId: -2445901140648730600, rank: 2 },
+        { accountId: null, rank: 3 },
+        { accountId: 503, rank: 4 },
+      ],
+    }, '15-1', 85);
+
+    expect(leaderboard.payload.profiles.map((profile) => profile.accountId)).toEqual(['501', '503']);
+    expect(() => service.normalizeHeroLeaderboard({
+      leaderboard: [{ accountId: null, rank: 1 }],
+    }, '15-1', 85)).toThrow('leaderboard must not be empty');
+  });
 });

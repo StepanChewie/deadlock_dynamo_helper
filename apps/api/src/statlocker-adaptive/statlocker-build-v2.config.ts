@@ -78,6 +78,16 @@ export interface ArchetypePublicationV2Config {
   heldItemCapacity: number;
 }
 
+/** Weights of the value that decides which adaptive families enter the build. */
+export interface FamilySelectionV2Config {
+  /** Per unit of the item's general WPA on the hero; popularity itself has weight 1. */
+  strengthWeight: number;
+  /** Sample size at which a hero's own WPA weighs as much as the item's all-hero mean. */
+  strengthSamplePrior: number;
+  /** Per unit of WPA gained against the actual enemy team. */
+  matchupWeight: number;
+}
+
 export interface OptionalTerminalV2Config {
   minImprovement: number;
   minConfidence: number;
@@ -98,6 +108,8 @@ export type SellMatchupProtectionV1Config =
 export interface StatlockerBuildV2Config {
   profileLinkSimilarity: number;
   minClusterSize: number;
+  /** Fewest profiles that may split off into an archetype of their own. */
+  minSplitClusterSize: number;
   minInternalSimilarity: number;
   minConsensusSimilarity: number;
   minClusterSeparation: number;
@@ -115,6 +127,7 @@ export interface StatlockerBuildV2Config {
   offlineArchetypeSupportWeight: number;
   offlineArchetypeCoherenceWeight: number;
   archetypePublication: ArchetypePublicationV2Config;
+  familySelection: FamilySelectionV2Config;
   optionalTerminal: OptionalTerminalV2Config;
   itemUtility: BuildItemUtilityV2Config;
   outsideMatchupDiscovery: OutsideMatchupDiscoveryV2Config;
@@ -128,6 +141,7 @@ export interface StatlockerBuildV2Config {
 export const STATLOCKER_BUILD_V2_CONFIG: Readonly<StatlockerBuildV2Config> = Object.freeze({
   profileLinkSimilarity: 0.60,
   minClusterSize: 2,
+  minSplitClusterSize: 4,
   minInternalSimilarity: 0.60,
   minConsensusSimilarity: 0.52,
   minClusterSeparation: 0.20,
@@ -158,6 +172,16 @@ export const STATLOCKER_BUILD_V2_CONFIG: Readonly<StatlockerBuildV2Config> = Obj
   offlineArchetypeCoherenceWeight: 0.40,
   archetypePublication: Object.freeze({
     heldItemCapacity: 12,
+  }),
+  // Chosen by leaving one top player out and comparing the build with what that
+  // player buys (38 heroes, 252 players, 2026-12-24; see the build algorithm audit).
+  // Higher strengthWeight trades that match for WPA. matchupWeight only settles
+  // near ties: measured against enemies on held-out matches, item differences are
+  // about ten times smaller than differences in general strength.
+  familySelection: Object.freeze({
+    strengthWeight: 5,
+    strengthSamplePrior: 300,
+    matchupWeight: 20,
   }),
   optionalTerminal: Object.freeze({
     minImprovement: 0.08,

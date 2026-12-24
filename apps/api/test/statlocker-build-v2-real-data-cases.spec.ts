@@ -139,7 +139,7 @@ function selectCapturedArchetype(): {
   const profiles = fixture.proBuildAnalyses.map((analysis) =>
     toStatlockerBuildProfileV2(analysis, compiled.graph, rankByAccount.get(analysis.accountId)),
   );
-  const mining = new BuildArchetypeMinerV2Service().mine(profiles, {});
+  const mining = new BuildArchetypeMinerV2Service().mine(profiles, { minSplitClusterSize: 2 });
   const archetypes = mining.accepted.map((cluster) =>
     new BuildArchetypeCompilerV2Service().compile({
       cluster,

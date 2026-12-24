@@ -190,6 +190,8 @@ export function openExternal(url: string): void {
 }
 
 let hasAdaptiveRecommendation = false;
+/** Hero of the route on screen; undefined while the last answer carried no route. */
+let displayedRouteHeroId: number | null | undefined;
 
 export const RECOMMENDATIONS_DISABLED_BLOCKER = 'RECOMMENDATIONS_DISABLED';
 
@@ -248,12 +250,22 @@ export function showAdaptiveRecommendation(data: AdaptiveRecommendationResultV1)
     return;
   }
 
+  // A failed build is usually a gap of seconds (a restart, a catalog import). The
+  // client asks again on its own, so the previous route stays up under the same
+  // expiry as a lost connection.
+  const heroId = (data as { heroId?: number }).heroId ?? null;
+  if (hasAdaptiveRecommendation && !hasRoute(data) && displayedRouteHeroId === heroId) {
+    showAdaptiveError(data.blockers.join(', '), 'Build is updating');
+    return;
+  }
+
   const view = buildAdaptiveRecommendationPresentation(data);
   const emptyEl = document.getElementById('guide-empty');
   const activeEl = document.getElementById('guide-active');
   const panel = document.getElementById('situational-recommendation-panel');
 
   hasAdaptiveRecommendation = true;
+  displayedRouteHeroId = hasRoute(data) ? heroId : undefined;
   // Rendering a route is what makes it fresh. Recording it here rather than at
   // the call site means no caller can forget, and the age always describes what
   // is actually on screen.
@@ -265,6 +277,10 @@ export function showAdaptiveRecommendation(data: AdaptiveRecommendationResultV1)
   renderContainerRoute('rec-plan', view);
   renderContainerRoute('overlay-preview-plan', view);
   clearAdaptiveError();
+}
+
+function hasRoute(data: AdaptiveRecommendationResultV1): boolean {
+  return (data.planActions?.length ?? 0) > 0 || data.recommendedBuild.length > 0 || data.ready;
 }
 
 export type RecommendationFreshness = 'FRESH' | 'STALE' | 'EXPIRED';
@@ -315,7 +331,10 @@ export function hasRecommendationOnScreen(): boolean {
   return hasAdaptiveRecommendation;
 }
 
-export function showAdaptiveError(message = 'Recommendation is updating'): void {
+export function showAdaptiveError(
+  message = 'Recommendation is updating',
+  cause = 'Connection interrupted',
+): void {
   const note = document.getElementById('rec-update-note');
 
   if (hasAdaptiveRecommendation) {
@@ -330,8 +349,8 @@ export function showAdaptiveError(message = 'Recommendation is updating'): void 
 
     if (note) {
       note.textContent = freshness === 'STALE'
-        ? 'Connection interrupted - this route may be outdated.'
-        : 'Connection interrupted - showing the last safe recommendation.';
+        ? `${cause} - this route may be outdated.`
+        : `${cause} - showing the last safe recommendation.`;
       note.style.display = 'flex';
       note.title = message;
     }

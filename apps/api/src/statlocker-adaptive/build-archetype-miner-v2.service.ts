@@ -14,8 +14,7 @@ export type BuildArchetypeClusterRejectionReasonV2 =
   | 'INSUFFICIENT_SEPARATION'
   | 'ORDER_ONLY_VARIATION'
   | 'MAX_ARCHETYPES_EXCEEDED'
-  | 'INSUFFICIENT_SOURCE_PROFILES'
-  | 'NO_COHERENT_ARCHETYPE';
+  | 'INSUFFICIENT_SOURCE_PROFILES';
 
 export interface BuildArchetypeClusterV2 {
   clusterId: string;
@@ -83,11 +82,13 @@ export class BuildArchetypeMinerV2Service {
     const preliminaryAccepted: StatlockerBuildProfileV2[][] = [];
     const rejected: RejectedBuildArchetypeClusterV2[] = [];
 
+    // Splitting a few players off costs more evidence than it adds focus.
+    const minComponentSize = components.length === 1 ? resolved.minClusterSize : resolved.minSplitClusterSize;
     for (const component of components) {
       const internalSimilarity = clusterInternalSimilarity(component, similarities);
       const reasons: BuildArchetypeClusterRejectionReasonV2[] = [];
-      if (component.length < resolved.minClusterSize) reasons.push('CLUSTER_TOO_SMALL');
-      if (component.length >= resolved.minClusterSize && internalSimilarity < resolved.minInternalSimilarity) {
+      if (component.length < minComponentSize) reasons.push('CLUSTER_TOO_SMALL');
+      if (component.length >= minComponentSize && internalSimilarity < resolved.minInternalSimilarity) {
         reasons.push('INSUFFICIENT_INTERNAL_SIMILARITY');
       }
       if (reasons.length > 0) {
@@ -98,30 +99,10 @@ export class BuildArchetypeMinerV2Service {
     }
 
     if (preliminaryAccepted.length === 0) {
-      const consensusSimilarity = clusterInternalSimilarity(profiles, similarities);
-      if (consensusSimilarity >= resolved.minConsensusSimilarity) {
-        return traceMiningResult({
-          heroId,
-          accepted: [acceptedCluster(
-            profiles,
-            profiles,
-            similarities,
-            components,
-            ['WEAK_SPLIT_COLLAPSED_TO_CONSENSUS'],
-          )],
-          rejected,
-          pairwiseSimilarities: pairwiseRecord,
-        }, trace);
-      }
-      return traceMiningResult({
-        heroId,
-        accepted: [],
-        rejected: sortRejected([
-          ...rejected,
-          rejectedCluster(profiles, profiles, similarities, ['NO_COHERENT_ARCHETYPE'], components),
-        ]),
-        pairwiseSimilarities: pairwiseRecord,
-      }, trace);
+      return traceMiningResult(
+        consensusResult(heroId, profiles, similarities, components, rejected, pairwiseRecord, resolved),
+        trace,
+      );
     }
 
     if (preliminaryAccepted.length === 1) {
@@ -193,6 +174,13 @@ export class BuildArchetypeMinerV2Service {
       }
     }
 
+    if (separated.length === 0) {
+      return traceMiningResult(
+        consensusResult(heroId, profiles, similarities, components, rejected, pairwiseRecord, resolved),
+        trace,
+      );
+    }
+
     const ranked = [...separated].sort((left, right) =>
       right.length - left.length ||
       clusterInternalSimilarity(right, similarities) - clusterInternalSimilarity(left, similarities) ||
@@ -224,6 +212,36 @@ export class BuildArchetypeMinerV2Service {
       pairwiseSimilarities: pairwiseRecord,
     }, trace);
   }
+}
+
+/**
+ * One build over every source profile, used when no separate build stands out.
+ * Players disagreeing is not a reason to leave the hero without a build: item
+ * popularity across all profiles still holds up, so a weak consensus is published
+ * and marked instead of withheld.
+ */
+function consensusResult(
+  heroId: number,
+  profiles: readonly StatlockerBuildProfileV2[],
+  similarities: ReadonlyMap<string, number>,
+  components: readonly (readonly StatlockerBuildProfileV2[])[],
+  rejected: readonly RejectedBuildArchetypeClusterV2[],
+  pairwiseRecord: Readonly<Record<string, number>>,
+  config: StatlockerBuildV2Config,
+): BuildArchetypeMiningResultV2 {
+  const coherent = clusterInternalSimilarity(profiles, similarities) >= config.minConsensusSimilarity;
+  return {
+    heroId,
+    accepted: [acceptedCluster(
+      profiles,
+      profiles,
+      similarities,
+      components,
+      [coherent ? 'WEAK_SPLIT_COLLAPSED_TO_CONSENSUS' : 'LOW_COHERENCE_CONSENSUS'],
+    )],
+    rejected: sortRejected(rejected),
+    pairwiseSimilarities: pairwiseRecord,
+  };
 }
 
 function traceMiningResult(
@@ -274,6 +292,9 @@ function resolveConfig(config: Partial<StatlockerBuildV2Config>): StatlockerBuil
   }
   if (!Number.isInteger(resolved.minClusterSize) || resolved.minClusterSize < 2) {
     throw new Error('Build archetype v2: minClusterSize must be an integer >= 2');
+  }
+  if (!Number.isInteger(resolved.minSplitClusterSize) || resolved.minSplitClusterSize < resolved.minClusterSize) {
+    throw new Error('Build archetype v2: minSplitClusterSize must be an integer >= minClusterSize');
   }
   if (resolved.minInternalSimilarity < 0 || resolved.minInternalSimilarity > 1) {
     throw new Error('Build archetype v2: minInternalSimilarity must be within [0, 1]');

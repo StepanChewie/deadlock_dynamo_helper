@@ -5,12 +5,13 @@ const identity = {
   catalogSha256: 'a'.repeat(64),
 };
 
-function createHarness() {
+function createHarness(archetypeRefresh?: { refreshHero: jest.Mock }, accountIds: readonly string[] = ['101']) {
   let publishSequence = 0;
   const collector = {
     collectBatch: jest.fn(async (targets: readonly any[]) => ({
       statlockerPatchId: '15-1',
       fetchedAt: '2026-09-01T12:00:00.000Z',
+      failures: [] as { dataset: string; scopeKey: string; error: string }[],
       datasets: targets.map((target) => ({
         ...target,
         path: target.dataset,
@@ -27,7 +28,7 @@ function createHarness() {
       scopeKey: `hero:${heroId}`,
       statlockerPatchId: '15-1',
       contentSha256: `${heroId}`.padStart(64, '0').slice(-64),
-      payload: { heroId, profiles: [{ accountId: '101', heroId, rank: 1 }] },
+      payload: { heroId, profiles: accountIds.map((accountId, index) => ({ accountId, heroId, rank: index + 1 })) },
     })),
     normalizeProBuildAnalysis: jest.fn((_: unknown, __: string, accountId: string, heroId: number) => ({
       dataset: 'PRO_BUILD_ANALYSIS',
@@ -63,7 +64,7 @@ function createHarness() {
     undefined,
     undefined,
     undefined,
-    undefined,
+    archetypeRefresh,
     undefined,
   ) as StatlockerRefreshService;
   service.observeGameIdentity(identity, 1_000);
@@ -114,5 +115,51 @@ describe('Statlocker hero item lifecycle refresh', () => {
       rulesetVersion: identity.rulesetVersion,
       catalogSha256: identity.catalogSha256,
     });
+  });
+
+  it('still builds the archetype when lifecycle evidence is unreadable, and reports the failure', async () => {
+    const refreshHero = jest.fn(async () => ({ published: true, reasonCodes: [], sourceProfiles: [] }));
+    const h = createHarness({ refreshHero });
+    h.normalizer.normalizeWpaFilteredItems.mockImplementation(() => {
+      throw new Error('WPA_FILTERED_ITEMS: broken payload');
+    });
+
+    await h.service.refreshHeroNow(6, true, 1_000);
+
+    expect(refreshHero).toHaveBeenCalledTimes(1);
+    expect(h.service.getStatus().lastError).toContain('WPA_FILTERED_ITEMS: broken payload');
+  });
+
+  it('keeps the readable profiles when one profile payload is broken', async () => {
+    const refreshHero = jest.fn(async () => ({ published: true, reasonCodes: [], sourceProfiles: [] }));
+    const h = createHarness({ refreshHero }, ['101', '102', '103']);
+    const normalize = h.normalizer.normalizeProBuildAnalysis.getMockImplementation()!;
+    h.normalizer.normalizeProBuildAnalysis.mockImplementation((raw, patch, accountId, heroId) => {
+      if (accountId === '102') throw new Error('PRO_BUILD_ANALYSIS: broken payload');
+      return normalize(raw, patch, accountId, heroId);
+    });
+
+    await h.service.refreshHeroNow(6, true, 1_000);
+
+    const scopes = [...h.active.values()]
+      .filter((row) => row.dataset === 'PRO_BUILD_ANALYSIS')
+      .map((row) => row.scopeKey);
+    expect(scopes).toEqual(['hero:6:account:101', 'hero:6:account:103']);
+    expect(refreshHero).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports why a hero was left without an archetype', async () => {
+    const refreshHero = jest.fn(async () => ({
+      published: false,
+      reasonCodes: ['INSUFFICIENT_TOP_TEN_PROFILES'],
+      sourceProfiles: [],
+    }));
+    const h = createHarness({ refreshHero });
+
+    await h.service.refreshHeroNow(6, true, 1_000);
+
+    expect(h.service.getStatus().archetypeRejections).toEqual([
+      { heroId: 6, reasonCodes: ['INSUFFICIENT_TOP_TEN_PROFILES'] },
+    ]);
   });
 });

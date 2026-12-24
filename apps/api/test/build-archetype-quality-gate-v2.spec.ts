@@ -164,4 +164,14 @@ describe('BuildArchetypeQualityGateV2Service', () => {
     expect(result.accepted).toBe(false);
     expect(result.reasonCodes).toContain('INSUFFICIENT_SOURCE_PROFILES');
   });
+
+  it('accepts a low-coherence archetype only when it is the consensus of every source profile', () => {
+    const quality = { support: 1, coherence: 0.3, separation: 1, sourceProfileCount: 3 };
+    const consensus = snapshot([archetype({ quality })]);
+
+    expect(gate.evaluate(consensus, graph).accepted).toBe(true);
+
+    const partial = { ...consensus, sourceProfileAccountIds: ['p1', 'p2', 'p3', 'p4'] };
+    expect(gate.evaluate(partial, graph).reasonCodes).toContain('COHERENCE_BELOW_THRESHOLD');
+  });
 });

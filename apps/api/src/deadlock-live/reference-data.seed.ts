@@ -36,7 +36,13 @@ export const HERO_REFERENCE_SEED = [
   { "hero_id": 76, "name": "Graves" },
   { "hero_id": 79, "name": "Rem" },
   { "hero_id": 80, "name": "Silver" },
-  { "hero_id": 81, "name": "Celeste" }
+  { "hero_id": 81, "name": "Celeste" },
+  { "hero_id": 78, "name": "Deadman Danny" },
+  { "hero_id": 84, "name": "Rat King" },
+  { "hero_id": 85, "name": "Solomon" },
+  { "hero_id": 86, "name": "Violet" },
+  { "hero_id": 87, "name": "Nurse Harrow" },
+  { "hero_id": 88, "name": "Baba" }
 ] as const;
 
 export const ITEM_REFERENCE_SEED = [

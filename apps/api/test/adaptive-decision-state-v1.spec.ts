@@ -113,6 +113,7 @@ function createService(
   scopeVerified: boolean,
   state: MinimalMatchState = matchState,
   economyRules: typeof exactRules | undefined = undefined,
+  economyRulesBootstrap?: { ensureRules: jest.Mock },
 ) {
   const liveState = { getState: jest.fn().mockReturnValue(state) } as any;
   const soulsEvidence = { canVerifyScope: jest.fn().mockResolvedValue(scopeVerified) } as any;
@@ -130,6 +131,7 @@ function createService(
       itemRepo,
       recipeRepo,
       economyRulesStore,
+      economyRulesBootstrap as any,
     ),
     versionRepo,
     economyRulesStore,
@@ -353,5 +355,16 @@ describe('AdaptiveDecisionStateV1Service', () => {
     expect(result.slots.totalCapacity).toBe(12);
     expect(result.ourTeamSouls).toBeUndefined();
     expect(result.enemyTeamSouls).toBe(9000);
+  });
+
+  it('gives a catalog imported after startup its economy rules on the first request', async () => {
+    const ensureRules = jest.fn().mockResolvedValue(exactRules);
+    const { service } = createService(true, matchState, undefined, { ensureRules });
+
+    const decision = await service.build('match-1');
+
+    expect(ensureRules).toHaveBeenCalledWith('ruleset-a', catalogSha256);
+    expect(decision.economyRules).toBe(exactRules);
+    expect(decision.economyRulesEvidence).toBe('RECONSTRUCTED');
   });
 });

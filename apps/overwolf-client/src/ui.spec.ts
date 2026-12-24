@@ -226,6 +226,51 @@ describe('adaptive recommendation UI state', () => {
     globalThis.document = originalDocument;
   });
 
+  function notReady(overrides: Record<string, unknown> = {}): any {
+    return recommendation({
+      ready: false,
+      blockers: ['BUILD_ARCHETYPE_V2_UNAVAILABLE'],
+      nextAction: { actionKey: 'HOLD:0', type: 'HOLD', reasonCodes: ['BUILD_ARCHETYPE_V2_UNAVAILABLE'] },
+      planActions: [],
+      ...overrides,
+    });
+  }
+
+  it('keeps the last route with a note when the backend briefly has no build', () => {
+    showAdaptiveRecommendation({ ...fiveItemRecommendation(), heroId: 72 });
+
+    showAdaptiveRecommendation(notReady({ heroId: 72 }));
+
+    expect(elements.get('rec-plan')?.children).toHaveLength(5);
+    expect(elements.get('rec-update-note')?.style.display).toBe('flex');
+    expect(elements.get('rec-update-note')?.textContent).toBe('Build is updating - showing the last safe recommendation.');
+  });
+
+  it('does not keep a route that was built for another hero', () => {
+    showAdaptiveRecommendation({ ...fiveItemRecommendation(), heroId: 72 });
+
+    showAdaptiveRecommendation(notReady({ heroId: 10 }));
+
+    expect(elements.get('rec-plan')?.children).toHaveLength(0);
+  });
+
+  it('drops the kept route once it is too old to trust', () => {
+    showAdaptiveRecommendation({ ...fiveItemRecommendation(), heroId: 72 });
+    markRecommendationFresh(Date.now() - EXPIRED_AFTER_MS);
+
+    showAdaptiveRecommendation(notReady({ heroId: 72 }));
+
+    expect(elements.get('guide-active')?.style.display).toBe('none');
+    expect(elements.get('guide-empty')?.style.display).toBe('flex');
+  });
+
+  it('does not treat an answer without a route as something worth keeping', () => {
+    showAdaptiveRecommendation(notReady({ heroId: 72 }));
+    showAdaptiveRecommendation(notReady({ heroId: 72 }));
+
+    expect(elements.get('rec-update-note')?.textContent).not.toContain('last safe recommendation');
+  });
+
   it('renders five aligned purchase rows with item artwork, price, and category', () => {
     showAdaptiveRecommendation(fiveItemRecommendation());
 

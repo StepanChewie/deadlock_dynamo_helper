@@ -42,9 +42,15 @@ export const ADAPTIVE_HERO_CATALOG: Readonly<Record<number, AdaptiveHeroCatalogE
   72: {"heroId":72,"name":"Billy","normalizedName":"billy"},
   76: {"heroId":76,"name":"Graves","normalizedName":"graves"},
   77: {"heroId":77,"name":"Apollo","normalizedName":"apollo"},
+  78: {"heroId":78,"name":"Deadman Danny","normalizedName":"deadman danny"},
   79: {"heroId":79,"name":"Rem","normalizedName":"rem"},
   80: {"heroId":80,"name":"Silver","normalizedName":"silver"},
   81: {"heroId":81,"name":"Celeste","normalizedName":"celeste"},
+  84: {"heroId":84,"name":"Rat King","normalizedName":"rat king"},
+  85: {"heroId":85,"name":"Solomon","normalizedName":"solomon"},
+  86: {"heroId":86,"name":"Violet","normalizedName":"violet"},
+  87: {"heroId":87,"name":"Nurse Harrow","normalizedName":"nurse harrow"},
+  88: {"heroId":88,"name":"Baba","normalizedName":"baba"},
 };
 
 export function getAdaptiveHeroDisplayName(heroId: number): string | undefined {

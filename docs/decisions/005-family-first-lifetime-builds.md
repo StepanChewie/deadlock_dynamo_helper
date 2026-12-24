@@ -41,3 +41,11 @@ Design authority: `docs/superpowers/specs/2026-09-11-statlocker-build-strategy-v
 - Upgrade lineage is preserved end-to-end: an observed upgrade (e.g. *Quicksilver Reload → Mercurial Magnum*) stays an upgrade; `itemGraph.isComponentAncestor()` backstops recipe-based detection.
 - The transaction compiler can never sell an item that was already consumed by an upgrade.
 - Downstream presentation aggregates per family, so one family = one card with embedded requirements (consistent with ADR-002).
+
+## Amendment, 2026-12-24
+
+- **Adaptive slots go to the most valuable families.** `REQUIRED` families and the selected `CHOICE` families are always kept. The remaining slots go to `OPTIONAL` and `SITUATIONAL` families ranked by popularity among the source players, plus general item strength (`WPA_PATCH_DATA`, shrunk to the all-hero mean), plus a small matchup correction.
+- **Why:** matchup WPA alone barely predicts itself on independent matches (r = 0.05, against 0.60 for general strength). Ranking by it changed 2.2 of 12 items per enemy roster without a measurable gain. With the new ranking, the match with held-out top players rose from 0.672 to 0.838.
+- **Unchanged:** `CHOICE` resolution and the choice of an optional terminal are still matchup-driven, as is the goal hysteresis, whose thresholds are calibrated to the matchup score.
+- **Consequence:** builds change little with the enemy roster, about 0.2 of 12 items.
+- Measurements: `docs/build-algorithm-audit-2026-12-24.md`.

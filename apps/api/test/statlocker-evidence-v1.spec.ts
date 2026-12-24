@@ -170,4 +170,15 @@ describe('StatlockerEvidenceService', () => {
       expect(h.refresh.enqueueHeroRefresh).toHaveBeenCalledWith(10, now);
     });
   });
+
+  it('does not move the refresh identity back when it reads evidence of a previous catalog', () => {
+    const h = service([row('WPA_PATCH_DATA', 'patch:15-1', 5 * 60_000)]);
+
+    h.service.getLocalEvidence({
+      heroId: 10, rulesetVersion: 'ruleset-a', catalogSha256, statlockerPatchId: '15-1', nowMs: now, historical: true,
+    });
+
+    expect(h.refresh.observeGameIdentity).not.toHaveBeenCalled();
+    expect(h.refresh.observeActiveHero).toHaveBeenCalledWith(10, now);
+  });
 });

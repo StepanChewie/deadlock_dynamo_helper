@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
   RecommendationItemDefinition,
@@ -29,7 +29,8 @@ import {
 import { toStatlockerBuildProfileV2 } from './statlocker-build-profile-v2';
 import { StatlockerSnapshotStoreService } from './statlocker-snapshot-store.service';
 
-const REQUIRED_PROFILE_COUNT = 10;
+const MAX_PROFILE_COUNT = 10;
+const MIN_PROFILE_COUNT = 5;
 
 export type BuildArchetypeRefreshReasonCodeV2 =
   | 'HERO_LEADERBOARD_SNAPSHOT_MISSING'
@@ -60,6 +61,8 @@ export interface BuildArchetypeRefreshResultV2 {
 
 @Injectable()
 export class BuildArchetypeRefreshV2Service {
+  private readonly logger = new Logger(BuildArchetypeRefreshV2Service.name);
+
   constructor(
     private readonly sourceStore: StatlockerSnapshotStoreService,
     private readonly miner: BuildArchetypeMinerV2Service,
@@ -98,7 +101,7 @@ export class BuildArchetypeRefreshV2Service {
 
     const leaderboard = parseLeaderboard(leaderboardRow.payload, heroId);
     const topTen = selectTopTen(leaderboard, heroId);
-    if (topTen.length !== REQUIRED_PROFILE_COUNT) {
+    if (topTen.length < MIN_PROFILE_COUNT) {
       return rejected('INSUFFICIENT_TOP_TEN_PROFILES', topTen);
     }
 
@@ -119,12 +122,21 @@ export class BuildArchetypeRefreshV2Service {
       });
       if (!profileRow) continue;
 
-      const analysis = parseProBuild(profileRow.payload, heroId, source.accountId);
-      profiles.push(toStatlockerBuildProfileV2(analysis, catalogGraph, source.rank, source.playerName));
-      availableSources.push(source);
+      try {
+        const analysis = parseProBuild(profileRow.payload, heroId, source.accountId);
+        // Profiles span matches from before the current catalog. An item removed
+        // since then is dropped; the rest of the build is still what the player buys.
+        const items = analysis.items.filter((item) => catalogGraph.getItem(item.itemId)?.active);
+        profiles.push(toStatlockerBuildProfileV2({ ...analysis, items }, catalogGraph, source.rank, source.playerName));
+        availableSources.push(source);
+      } catch (error) {
+        this.logger.warn(
+          `hero ${heroId}: skipped profile ranked ${source.rank}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
     }
 
-    if (profiles.length !== REQUIRED_PROFILE_COUNT) {
+    if (profiles.length < MIN_PROFILE_COUNT) {
       return rejected('INSUFFICIENT_TOP_TEN_PROFILES', availableSources);
     }
 
@@ -286,7 +298,7 @@ function selectTopTen(
     if (seenAccounts.has(profile.accountId)) continue;
     seenAccounts.add(profile.accountId);
     selected.push(profile);
-    if (selected.length === REQUIRED_PROFILE_COUNT) break;
+    if (selected.length === MAX_PROFILE_COUNT) break;
   }
   return selected;
 }

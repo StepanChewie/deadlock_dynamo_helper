@@ -9,7 +9,8 @@ const identity = {
 
 const EXPECTED_STATLOCKER_HERO_POOL = [
   1, 2, 3, 4, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
-  25, 27, 31, 35, 50, 52, 58, 60, 63, 64, 65, 66, 67, 69, 72, 76, 77, 79, 80, 81,
+  25, 27, 31, 35, 50, 52, 58, 60, 63, 64, 65, 66, 67, 69, 72, 76, 77, 78, 79, 80, 81,
+  84, 85, 86, 87, 88,
 ] as const;
 
 function createHarness(options: {
@@ -278,6 +279,43 @@ describe('StatlockerRefreshService', () => {
     ]);
   });
 
+  it('does not collect a hero again right after its archetype was refused', async () => {
+    const v2SnapshotStore = { hasActive: jest.fn().mockResolvedValue(false) };
+    const archetypeRefreshV2 = {
+      refreshHero: jest.fn().mockResolvedValue({ published: false, reasonCodes: ['INSUFFICIENT_TOP_TEN_PROFILES'] }),
+    };
+    const h = createHarness({ archetypeRefreshV2, archetypeSnapshotStoreV2: v2SnapshotStore });
+    const startMs = Date.parse('2026-09-01T00:00:00.000Z');
+    await h.service.refreshGlobalNow(true, startMs);
+
+    await h.service.refreshHeroNow(6, false, startMs);
+    h.collector.collectBatch.mockClear();
+
+    await h.service.refreshHeroNow(6, false, startMs + 5 * 60_000);
+    expect(h.collector.collectBatch).not.toHaveBeenCalled();
+
+    await h.service.refreshHeroNow(6, false, startMs + 16 * 60_000);
+    expect(h.collector.collectBatch).toHaveBeenCalled();
+  });
+
+  it('collects a hero at once when only the startup recompile has failed for it', async () => {
+    const v2SnapshotStore = { hasActive: jest.fn().mockResolvedValue(false) };
+    const archetypeRefreshV2 = {
+      refreshHero: jest.fn().mockResolvedValue({ published: false, reasonCodes: ['HERO_LEADERBOARD_SNAPSHOT_MISSING'] }),
+    };
+    const h = createHarness({ archetypeRefreshV2, archetypeSnapshotStoreV2: v2SnapshotStore });
+    const startMs = Date.now();
+    await h.service.refreshGlobalNow(true, startMs);
+    h.service.onApplicationBootstrap();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(archetypeRefreshV2.refreshHero).toHaveBeenCalled();
+    h.collector.collectBatch.mockClear();
+
+    await h.service.refreshHeroNow(6, false, startMs + 60_000);
+
+    expect(h.collector.collectBatch).toHaveBeenCalled();
+  });
+
   it('walks every hero for V2 backfill even when all legacy evidence is fresh', async () => {
     const publishedHeroes = new Set<number>();
     const v2SnapshotStore = {
@@ -393,7 +431,7 @@ describe('StatlockerRefreshService', () => {
         rulesetVersion: identity.rulesetVersion,
         catalogSha256: identity.catalogSha256,
         statlockerPatchId: '15-1',
-      });
+      }, expect.any(Number));
 
       while (pending.length > 0) {
         pending.shift()!();

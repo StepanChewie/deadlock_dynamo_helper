@@ -208,4 +208,18 @@ describe('BuildArchetypeSnapshotStoreV2Service', () => {
     expect(db.rows.find((row) => row.snapshotId === 'hero73-v1')?.isActive).toBe(true);
     expect(db.rows.find((row) => row.snapshotId === 'hero72-v2')?.isActive).toBe(true);
   });
+
+  it('finds the newest active snapshot of a hero across catalogs', async () => {
+    const db = persistence();
+    const store = new BuildArchetypeSnapshotStoreV2Service(db.dataSource);
+    const older = snapshot('older', 72);
+    const newer = snapshot('newer', 72);
+    newer.catalogSha256 = 'b'.repeat(64);
+    newer.archetypes[0].catalogSha256 = newer.catalogSha256;
+    await store.publishValidated(older, gate.evaluate(older, graph), new Date('2026-09-10T12:00:00.000Z'));
+    await store.publishValidated(newer, gate.evaluate(newer, graph), new Date('2026-09-11T12:00:00.000Z'));
+
+    await expect(store.getNewestForHero(72)).resolves.toEqual(newer);
+    await expect(store.getNewestForHero(73)).resolves.toBeUndefined();
+  });
 });

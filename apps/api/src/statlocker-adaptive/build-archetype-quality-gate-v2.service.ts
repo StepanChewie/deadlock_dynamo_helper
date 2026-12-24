@@ -155,7 +155,14 @@ function evaluateArchetype(
   const minCoherence = requireSeparation
     ? STATLOCKER_BUILD_V2_CONFIG.minInternalSimilarity
     : STATLOCKER_BUILD_V2_CONFIG.minConsensusSimilarity;
-  if (Number.isFinite(archetype.quality.coherence) && archetype.quality.coherence < minCoherence) {
+  // The consensus of every source profile is the fallback for a hero whose players
+  // disagree, so low coherence describes it rather than disqualifying it.
+  const isFullConsensus = !requireSeparation && sourceProfileIds.size === snapshotSourceProfileIds.size;
+  if (
+    !isFullConsensus &&
+    Number.isFinite(archetype.quality.coherence) &&
+    archetype.quality.coherence < minCoherence
+  ) {
     reasons.add('COHERENCE_BELOW_THRESHOLD');
   }
   if (

@@ -891,4 +891,111 @@ describe('FullBuildTransactionPlannerV2Service', () => {
       ]);
     });
   });
+
+  describe('upgrades that consume two components', () => {
+    const LEFT = 700;
+    const RIGHT = 701;
+    const TARGET = 702;
+
+    function twoComponentFamily(edges: readonly BuildObservedProgressionEdgeV2[]): BuildArchetypeFamilyV2 {
+      const base = twoNodeFamily(LEFT, LEFT, TARGET, 1_000);
+      return { ...base, requirement: 'REQUIRED', progressionEdges: edges };
+    }
+
+    function planTarget(
+      currentInventoryItemIds: readonly number[],
+      options: { edges?: readonly BuildObservedProgressionEdgeV2[]; stub?: StubFullBuildReplacementV2Service } = {},
+    ) {
+      const requiredFamily = twoComponentFamily(options.edges ?? [
+        observedEdge(LEFT, TARGET, 300, 1_000),
+        observedEdge(RIGHT, TARGET, 500, 1_000),
+      ]);
+      const itemGraph = createRecommendationItemGraph([
+        item(LEFT),
+        item(RIGHT),
+        item(TARGET, { recipeId: 'pair-to-target', consumedItemIds: [LEFT, RIGHT] }),
+        ...fillerInventory(12).map((itemId) => item(itemId)),
+      ]);
+      const result = new FullBuildTransactionPlannerV2Service(
+        options.stub as unknown as FullBuildReplacementV2Service | undefined,
+      ).plan({
+        archetype: archetype([requiredFamily]),
+        desiredState: desiredStateOf([goalFor(requiredFamily, TARGET, 'REQUIRED')]),
+        itemGraph,
+        rulesetId: 'r1',
+        capacity: 12,
+        currentInventoryItemIds,
+        replacementContext: replacementContext(),
+      });
+      const simulation = simulateFullBuildInventoryV2({
+        rulesetId: 'r1',
+        itemGraph,
+        capacity: 12,
+        initialInventoryItemIds: currentInventoryItemIds,
+        actions: result.actions,
+      });
+      expect(simulation.validation.valid).toBe(true);
+      return { result, simulation };
+    }
+
+    const kinds = (result: ReturnType<typeof planTarget>['result']) =>
+      result.actions.map((action) => [action.action, action.buyItemId]);
+
+    it('buys both components and then upgrades', () => {
+      const { result, simulation } = planTarget([]);
+      expect(kinds(result)).toEqual([['BUY', LEFT], ['BUY', RIGHT], ['UPGRADE', TARGET]]);
+      expect(simulation.finalInventoryItemIds).toEqual([TARGET]);
+    });
+
+    it('buys only the component that is not held yet', () => {
+      expect(kinds(planTarget([RIGHT]).result)).toEqual([['BUY', LEFT], ['UPGRADE', TARGET]]);
+      expect(kinds(planTarget([LEFT, RIGHT]).result)).toEqual([['UPGRADE', TARGET]]);
+    });
+
+    it('buys a component the profiles never recorded as its own step', () => {
+      const { result } = planTarget([], { edges: [observedEdge(LEFT, TARGET, 300, 1_000)] });
+      expect(kinds(result)).toEqual([['BUY', LEFT], ['BUY', RIGHT], ['UPGRADE', TARGET]]);
+    });
+
+    it('protects a held component while a slot is freed for the other one', () => {
+      const stub = new StubFullBuildReplacementV2Service(() => ({
+        kind: 'REPLACE', sellItemId: 2_000, reasonCodes: [],
+      }));
+      const { result } = planTarget([LEFT, ...fillerInventory(11)], { stub });
+
+      expect([...stub.calls[0].activeProgressionProtectedItemIds]).toEqual([LEFT]);
+      expect(kinds(result)).toEqual([['REPLACE', RIGHT], ['UPGRADE', TARGET]]);
+    });
+
+    it('assembles the pair before the slot its second component needs is taken', () => {
+      const pair = twoComponentFamily([
+        observedEdge(LEFT, TARGET, 800, 1_000),
+        observedEdge(RIGHT, TARGET, 900, 1_000),
+      ]);
+      const singles = [standaloneFamily(810, 810, 100), standaloneFamily(811, 811, 200)];
+      const itemGraph = createRecommendationItemGraph([
+        item(LEFT),
+        item(RIGHT),
+        item(TARGET, { recipeId: 'pair-to-target', consumedItemIds: [LEFT, RIGHT] }),
+        item(810),
+        item(811),
+      ]);
+
+      const result = planner.plan({
+        archetype: archetype([...singles, pair]),
+        desiredState: desiredStateOf([
+          ...singles.map((entry) => goalFor(entry, entry.familyId)),
+          goalFor(pair, TARGET, 'REQUIRED'),
+        ]),
+        itemGraph,
+        rulesetId: 'r1',
+        capacity: 3,
+        currentInventoryItemIds: [],
+      });
+
+      expect(kinds(result)).toEqual([
+        ['BUY', 810], ['BUY', LEFT], ['BUY', RIGHT], ['UPGRADE', TARGET], ['BUY', 811],
+      ]);
+    });
+  });
 });

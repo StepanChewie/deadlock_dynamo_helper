@@ -1,9 +1,6 @@
 import { createHash } from 'crypto';
-import { Injectable } from '@nestjs/common';
-import {
-  HERO_REFERENCE_SEED,
-  ITEM_REFERENCE_SEED,
-} from '../deadlock-live/reference-data.seed';
+import { Injectable, Logger } from '@nestjs/common';
+import { resolveReferenceHeroId, resolveReferenceItemId } from '../deadlock-live/reference-names';
 import {
   ConsensusBuildGroupTypeV1,
   ConsensusBuildPhaseV1,
@@ -34,6 +31,8 @@ export class StatlockerDatasetValidationError extends Error {
 
 @Injectable()
 export class StatlockerNormalizerService {
+  private readonly logger = new Logger(StatlockerNormalizerService.name);
+
   normalizePatches(raw: unknown): StatlockerPatchControlV1 {
     if (Array.isArray(raw)) {
       const availableMinorPatchIds = [...new Set(raw.map((value) => {
@@ -101,7 +100,7 @@ export class StatlockerNormalizerService {
       const numericHeroId = Number(heroKey);
       const heroId = Number.isInteger(numericHeroId) && numericHeroId > 0
         ? numericHeroId
-        : resolveReferenceId(heroKey, HERO_ID_BY_NAME);
+        : resolveReferenceHeroId(heroKey);
       if (!heroId) continue;
       if (!Array.isArray(rawChains)) {
         const heroChains = requireRecord(rawChains, 'T4_CHAINS', `hero ${heroKey}`);
@@ -110,7 +109,7 @@ export class StatlockerNormalizerService {
           for (const rawChain of requireArray(heroChains[family], 'T4_CHAINS', `${heroKey}.${family}`)) {
             const row = requireRecord(rawChain, 'T4_CHAINS', 'chain');
             const itemIds = requireArray(row.items, 'T4_CHAINS', 'items')
-              .map((itemName) => resolveReferenceId(itemName, ITEM_ID_BY_NAME));
+              .map((itemName) => resolveReferenceItemId(itemName));
             if (itemIds.length !== expectedItemCount || itemIds.some((itemId) => itemId === undefined)) continue;
             const wpaMetrics = requireRecord(row.wpa_metrics, 'T4_CHAINS', 'wpa metrics');
             const chainTotal = requireRecord(wpaMetrics.chain_total, 'T4_CHAINS', 'chain total');
@@ -158,13 +157,18 @@ export class StatlockerNormalizerService {
         if (rowHeroId !== undefined && rowHeroId !== heroId) {
           throw new StatlockerDatasetValidationError('HERO_LEADERBOARD', 'hero mismatch');
         }
+        // Statlocker lists anonymous players under a made-up negative id. There is no
+        // profile to fetch for such a row, and it must not cost the hero its board.
+        const accountId = optionalIdentifierString(row.account_id ?? row.accountId);
+        if (accountId === undefined) return undefined;
         return {
-          accountId: requireIdentifierString(row.account_id ?? row.accountId, 'HERO_LEADERBOARD', 'account id'),
+          accountId,
           heroId,
           rank: parsePositiveInt(row.rank, 'HERO_LEADERBOARD', 'rank'),
           playerName: optionalString(row.player_name ?? row.playerName ?? steamProfile?.name),
         };
-      });
+      })
+      .filter((profile): profile is NonNullable<typeof profile> => profile !== undefined);
     if (profiles.length === 0) throw new StatlockerDatasetValidationError('HERO_LEADERBOARD', 'leaderboard must not be empty');
     profiles.sort((a, b) => a.rank - b.rank || a.accountId.localeCompare(b.accountId));
     return wrap('HERO_LEADERBOARD', `hero:${heroId}`, statlockerPatchId, { heroId, profiles });
@@ -202,19 +206,17 @@ export class StatlockerNormalizerService {
     // An empty items list is valid "no lifecycle evidence for this hero"
     // (small hero pools on a fresh patch), not a corrupt payload: fail-closed
     // consumers treat an empty snapshot as no evidence.
+    const unknownItems: string[] = [];
     const items = requireArray(root.items, 'WPA_FILTERED_ITEMS', 'items')
-      .map((row) => parseHeroItemLifecycle(row, heroId));
+      .flatMap((row) => parseHeroItemLifecycle(row, heroId, unknownItems) ?? []);
+    if (unknownItems.length > 0) {
+      // A renamed or brand-new item costs its own row, never the whole hero.
+      this.logger.warn(`WPA_FILTERED_ITEMS hero ${heroId}: skipped unknown items [${unknownItems.join(', ')}]`);
+    }
     items.sort((a, b) => a.itemId - b.itemId);
     return wrap('WPA_FILTERED_ITEMS', `hero:${heroId}`, statlockerPatchId, { heroId, items });
   }
 }
-
-const HERO_ID_BY_NAME = buildReferenceIdMap(
-  HERO_REFERENCE_SEED.map((hero) => ({ id: hero.hero_id, name: hero.name })),
-);
-const ITEM_ID_BY_NAME = buildReferenceIdMap(
-  ITEM_REFERENCE_SEED.map((item) => ({ id: item.itemId, name: item.name })),
-);
 
 interface WpaAccumulatorV1 {
   heroId: number;
@@ -252,11 +254,11 @@ function parseNestedWpaPatchData(
       const tier = requireRecord(rawTier, 'WPA_PATCH_DATA', 'tier');
       const topByHero = requireRecord(tier.top_by_hero, 'WPA_PATCH_DATA', 'top_by_hero');
       for (const [heroName, rawItems] of Object.entries(topByHero)) {
-        const heroId = resolveReferenceId(heroName, HERO_ID_BY_NAME);
+        const heroId = resolveReferenceHeroId(heroName);
         if (!heroId) continue;
         for (const rawItem of requireArray(rawItems, 'WPA_PATCH_DATA', `hero ${heroName}`)) {
           const row = requireRecord(rawItem, 'WPA_PATCH_DATA', 'item');
-          const itemId = resolveReferenceId(row.item, ITEM_ID_BY_NAME);
+          const itemId = resolveReferenceItemId(row.item);
           if (!itemId) continue;
           const sampleSize = parseNonNegativeFinite(row.sample_size ?? row.sampleSize, 'WPA_PATCH_DATA', 'sample size');
           const meanWpa = parseFinite(row.mean_wpa ?? row.meanWpa, 'WPA_PATCH_DATA', 'mean wpa');
@@ -303,16 +305,16 @@ function parseNestedVsHeroWpa(
     const rank = requireRecord(rawRank, 'VS_HERO_WPA', 'rank');
     const byHero = requireRecord(rank.by_hero, 'VS_HERO_WPA', 'by_hero');
     for (const [heroName, rawItems] of Object.entries(byHero)) {
-      const heroId = resolveReferenceId(heroName, HERO_ID_BY_NAME);
+      const heroId = resolveReferenceHeroId(heroName);
       if (!heroId) continue;
       const byItem = requireRecord(rawItems, 'VS_HERO_WPA', `hero ${heroName}`);
       for (const [itemName, rawMatchups] of Object.entries(byItem)) {
-        const itemId = resolveReferenceId(itemName, ITEM_ID_BY_NAME);
+        const itemId = resolveReferenceItemId(itemName);
         if (!itemId) continue;
         const matchups = requireRecord(rawMatchups, 'VS_HERO_WPA', `item ${itemName}`);
         for (const [enemyName, rawMatchup] of Object.entries(matchups)) {
           if (enemyName === '_baseline') continue;
-          const enemyHeroId = resolveReferenceId(enemyName, HERO_ID_BY_NAME);
+          const enemyHeroId = resolveReferenceHeroId(enemyName);
           if (!enemyHeroId) continue;
           const matchup = requireRecord(rawMatchup, 'VS_HERO_WPA', `enemy ${enemyName}`);
           const count = parseNonNegativeFinite(matchup.count ?? matchup.sample_size, 'VS_HERO_WPA', 'count');
@@ -352,41 +354,23 @@ function parseNestedVsHeroWpa(
   return slices;
 }
 
-function buildReferenceIdMap(rows: readonly { id: number; name: string }[]): ReadonlyMap<string, number> {
-  const result = new Map<string, number>();
-  for (const row of rows) {
-    const key = normalizeReferenceName(row.name);
-    if (!result.has(key)) result.set(key, row.id);
-  }
-  return result;
-}
-
-function resolveReferenceId(value: unknown, ids: ReadonlyMap<string, number>): number | undefined {
-  if (typeof value !== 'string' || value.trim() === '') return undefined;
-  return ids.get(normalizeReferenceName(value));
-}
-
-function normalizeReferenceName(value: string): string {
-  return value
-    .normalize('NFKD')
-    .toLowerCase()
-    .replace(/&/g, ' and ')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
-}
-
-function parseHeroItemLifecycle(raw: unknown, heroId: number): StatlockerHeroItemLifecycleV1 {
+function parseHeroItemLifecycle(
+  raw: unknown,
+  heroId: number,
+  unknownItems: string[],
+): StatlockerHeroItemLifecycleV1 | undefined {
   const dataset = 'WPA_FILTERED_ITEMS';
   const row = requireRecord(raw, dataset, 'item');
   const heroName = requireString(row.heroName ?? row.hero_name, dataset, 'hero name');
-  const resolvedHeroId = resolveReferenceId(heroName, HERO_ID_BY_NAME);
+  const resolvedHeroId = resolveReferenceHeroId(heroName);
   if (resolvedHeroId !== heroId) {
     throw new StatlockerDatasetValidationError(dataset, `hero mismatch ${heroName}`);
   }
   const itemName = requireString(row.item, dataset, 'item name');
-  const itemId = resolveReferenceId(itemName, ITEM_ID_BY_NAME);
+  const itemId = resolveReferenceItemId(itemName);
   if (!itemId) {
-    throw new StatlockerDatasetValidationError(dataset, `unknown item ${itemName}`);
+    unknownItems.push(itemName);
+    return undefined;
   }
   const sampleSizeRaw = row.sampleSize ?? row.sample_size;
   return {
@@ -599,6 +583,11 @@ function requireString(value: unknown, dataset: string, label: string): string {
 function requireIdentifierString(value: unknown, dataset: string, label: string): string {
   if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return String(value);
   return requireString(value, dataset, label);
+}
+
+function optionalIdentifierString(value: unknown): string | undefined {
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0 ? String(value) : undefined;
+  return optionalString(value);
 }
 
 function optionalString(value: unknown): string | undefined {

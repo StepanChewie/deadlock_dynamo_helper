@@ -65,15 +65,17 @@ describe('BuildArchetypeMinerV2Service', () => {
       profile('a1', [A, B, C, D]),
       profile('a2', [A, B, C, D]),
       profile('a3', [A, B, C, D]),
+      profile('a4', [A, B, C, D]),
       profile('b1', [A, X, Y, Z]),
       profile('b2', [A, X, Y, Z]),
       profile('b3', [A, X, Y, Z]),
+      profile('b4', [A, X, Y, Z]),
     ]);
 
     expect(result.accepted).toHaveLength(2);
     expect(result.accepted.map((entry) => entry.profileAccountIds)).toEqual([
-      ['a1', 'a2', 'a3'],
-      ['b1', 'b2', 'b3'],
+      ['a1', 'a2', 'a3', 'a4'],
+      ['b1', 'b2', 'b3', 'b4'],
     ]);
     expect(result.accepted.every((entry) => entry.internalSimilarity >= 0.8)).toBe(true);
     expect(result.accepted.every((entry) => entry.separation >= 0.2)).toBe(true);
@@ -98,5 +100,32 @@ describe('BuildArchetypeMinerV2Service', () => {
     expect(stage.payload.candidates.some((candidate) =>
       candidate.disposition === 'REJECTED' && candidate.reasonCodes.includes('CLUSTER_TOO_SMALL'),
     )).toBe(true);
+  });
+
+  it('publishes a marked consensus of every profile when the players share no coherent build', () => {
+    const result = miner.mine([
+      profile('p1', [A, 301, 302, 303]),
+      profile('p2', [A, 401, 402, 403]),
+      profile('p3', [A, 501, 502, 503]),
+      profile('p4', [A, 601, 602, 603]),
+      profile('p5', [A, 701, 702, 703]),
+    ]);
+
+    expect(result.accepted).toHaveLength(1);
+    expect(result.accepted[0].profileAccountIds).toEqual(['p1', 'p2', 'p3', 'p4', 'p5']);
+    expect(result.accepted[0].internalSimilarity).toBeLessThan(0.52);
+    expect(result.accepted[0].reasonCodes).toContain('LOW_COHERENCE_CONSENSUS');
+  });
+
+  it('keeps fewer than four diverging players inside the consensus', () => {
+    const result = miner.mine([
+      ...coherentProfiles(7),
+      profile('b1', [A, X, Y, Z]),
+      profile('b2', [A, X, Y, Z]),
+      profile('b3', [A, X, Y, Z]),
+    ]);
+
+    expect(result.accepted).toHaveLength(1);
+    expect(result.accepted[0].profileAccountIds).toHaveLength(10);
   });
 });

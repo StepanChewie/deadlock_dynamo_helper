@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { resolveReferenceHeroId, resolveReferenceItemId } from '../src/deadlock-live/reference-names';
 import { ReferenceDataImportService } from '../src/deadlock-live/reference-data-import.service';
 
 describe('ReferenceDataImportService', () => {
@@ -147,6 +148,34 @@ describe('ReferenceDataImportService', () => {
 
       expect(itemCatalogImportService.importCatalogs).not.toHaveBeenCalled();
       expect(itemComponentRepo.createQueryBuilder).not.toHaveBeenCalled();
+    });
+
+    it('learns new heroes and renamed items on a background tick', async () => {
+      (axios.get as jest.Mock).mockImplementation(async (url: string) => ({
+        data: url.endsWith('/heroes')
+          ? [{ id: 95, name: 'Tick Hero', player_selectable: true, disabled: false }]
+          : [{ id: 84321454, name: 'Tick Reload', shopable: true }],
+      }));
+      const { service, catalogContentService } = createService();
+      catalogContentService.importAssetsSnapshot.mockResolvedValue(reusableCatalog());
+
+      await service.refreshRecommendationCatalog();
+
+      expect(resolveReferenceHeroId('Tick Hero')).toBe(95);
+      expect(resolveReferenceItemId('Tick Reload')).toBe(84321454);
+    });
+
+    it('still imports the item catalog when the hero list is unavailable', async () => {
+      (axios.get as jest.Mock).mockImplementation(async (url: string) => {
+        if (url.endsWith('/heroes')) throw new Error('503');
+        return { data: [{ id: 1, name: 'Item' }] };
+      });
+      const { service, catalogContentService } = createService();
+      catalogContentService.importAssetsSnapshot.mockResolvedValue(reusableCatalog());
+
+      await service.refreshRecommendationCatalog();
+
+      expect(catalogContentService.importAssetsSnapshot).toHaveBeenCalledTimes(1);
     });
 
     it('does nothing when upstream reports no client versions at all', async () => {

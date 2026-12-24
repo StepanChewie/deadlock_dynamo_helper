@@ -40,3 +40,9 @@ Design authority: `docs/superpowers/specs/2026-09-12-statlocker-adaptive-progres
 
 - Late-game builds keep progressing past 12 purchases; the HUD shows the next action, not 12 terminal buys.
 - Deterministic real-Billy E2E fixture guards the upgrade-vs-buy distinction.
+
+## Amendment, 2026-12-24
+
+- **Items of REQUIRED families and items the plan bought itself are never sold.** The semantic validator rejects a plan that ends with a REQUIRED family unsatisfied, so selling one could only produce no build at all.
+- **Missing sell evidence no longer blocks a REQUIRED or selected CHOICE goal.** When no candidate can be ranked, the cheapest sellable item among the unprotected ones is sold, items outside the build first (`SELL_FALLBACK_CHEAPEST`). Protected items still are not sold to finish a build.
+- **A confirmed upgrade may consume several components.** The planner buys the missing ones as separate steps, then executes the verified recipe.
