@@ -171,7 +171,42 @@ const assert = require('node:assert/strict');
       .first()
       .click();
     await page.waitForFunction(() => qa.ads.some((x) => x[0] === 'open'));
+    assert.deepEqual(await page.evaluate(() => qa.ads[0]), [
+      'open',
+      'ow-ad-container',
+      { width: 300, height: 250 },
+    ]);
+    // Settings may not display ads, and returning to the build page opens one new unit.
     await page.locator('#nav-settings').click();
+    assert.equal(await page.locator('#ow-ad-container').isVisible(), false);
+    await page.waitForFunction(() => qa.ads.at(-1)?.[0] === 'shutdown');
+    const settingsEvents = await page.evaluate(() => qa.ads.length);
+    await page.evaluate(() => {
+      qa.setState('desktop', 'minimized');
+      qa.setState('desktop', 'normal');
+    });
+    await page.evaluate(
+      () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        ),
+    );
+    assert.equal(await page.evaluate(() => qa.ads.length), settingsEvents);
+    await page.locator('#nav-build').click();
+    await page.waitForFunction(() => qa.ads.at(-1)?.[0] === 'open');
+    const contentEvents = await page.evaluate(() => qa.ads.length);
+    // Pressing the tab that is already open must not recreate the live unit.
+    await page.locator('#nav-build').click();
+    await page.evaluate(
+      () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        ),
+    );
+    assert.equal(await page.evaluate(() => qa.ads.length), contentEvents);
+    await page.locator('#nav-settings').click();
+    assert.equal(await page.locator('#ow-ad-container').isVisible(), false);
+    await page.waitForFunction(() => qa.ads.at(-1)?.[0] === 'shutdown');
     await page.locator('#change-hotkey').click();
     await page.keyboard.press('Escape');
     assert.match(await page.locator('#hotkey-status').innerText(), /cancelled/);
@@ -234,20 +269,42 @@ const assert = require('node:assert/strict');
       const rect = await page.locator('#ow-ad-container').boundingBox();
       assert(
         rect &&
-          rect.width === 400 &&
-          rect.height === 60 &&
+          rect.width === 300 &&
+          rect.height === 250 &&
           rect.x >= 0 &&
           rect.y >= 0 &&
-          rect.x + 400 <= viewport.width &&
-          rect.y + 60 <= viewport.height,
+          rect.x + 300 <= viewport.width &&
+          rect.y + 250 <= viewport.height,
+      );
+      const nav = await page.locator('.app-nav nav').boundingBox();
+      const sidebar = await page.locator('.app-nav').boundingBox();
+      assert(
+        nav &&
+          sidebar &&
+          rect.y >= nav.y + nav.height &&
+          rect.x + 300 < sidebar.x + sidebar.width,
+      );
+      assert(sidebar.y + sidebar.height >= rect.y + rect.height);
+      const check = await page.locator('.workspace').evaluate((node) => ({
+        width: node.clientWidth,
+        scrollWidth: node.scrollWidth,
+      }));
+      assert(
+        check.scrollWidth <= check.width,
+        'Workspace overflows at width ' + viewport.width,
       );
       assert(
         await page.locator('#ow-ad-container').evaluate((el) => {
           const r = el.getBoundingClientRect();
-          return document.elementFromPoint(r.x + 200, r.y + 30) === el;
+          return document.elementFromPoint(r.x + 150, r.y + 125) === el;
         }),
       );
     }
+    await page.setViewportSize({ width: 800, height: 490 });
+    assert.equal(await page.locator('#ow-ad-container').isVisible(), false);
+    await page.waitForFunction(() => qa.ads.at(-1)?.[0] === 'shutdown');
+    await page.setViewportSize({ width: 1100, height: 680 });
+    await page.waitForFunction(() => qa.ads.at(-1)?.[0] === 'open');
     await page.locator('.topbar').click({ position: { x: 10, y: 10 } });
     await page.locator('#window-maximize').click();
     assert.equal(await page.evaluate(() => qa.state.desktop), 'maximized');
@@ -271,7 +328,7 @@ const assert = require('node:assert/strict');
     assert.deepEqual(await page.evaluate(() => qa.surveys), [respondentUrl]);
     assert.deepEqual(errors, []);
     console.log(
-      'PASS production desktop/overlay entry points, rebind/cancel/conflict/reload, native-control calls, 3 viewport layouts, desktop-only ad lifecycle, and one public survey handoff only on uninstall (mocked native SDK)',
+      'PASS production desktop/overlay entry points, rebind/cancel/conflict/reload, native-control calls, 3 viewport layouts, compliant 300x250 sidebar and Settings exclusion, desktop-only ad lifecycle, and one public survey handoff only on uninstall (mocked native SDK)',
     );
   } finally {
     await browser.close();

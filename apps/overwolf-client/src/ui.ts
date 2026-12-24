@@ -526,6 +526,8 @@ export function showWorkspace(workspace: Workspace): void {
   activeWorkspace = workspace;
   setHidden('build-workspace', workspace !== 'build');
   setHidden('settings-workspace', workspace !== 'settings');
+  // Overwolf does not allow ads on the Settings page. Hide the whole slot.
+  setHidden('ad-sidebar', workspace === 'settings');
 
   for (const [name, id] of WORKSPACE_NAV) {
     const button = document.getElementById(id);

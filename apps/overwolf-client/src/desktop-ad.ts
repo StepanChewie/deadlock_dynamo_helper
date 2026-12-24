@@ -21,7 +21,8 @@ export function adLifecycle(
 // Loaded only by the desktop app, never in a game overlay or an ordinary browser.
 export function startDesktopAd(ow: any, id: string): void {
   const slot = document.getElementById('ow-ad-container');
-  if (!slot || !ow?.windows || !id) return;
+  const sidebar = document.getElementById('ad-sidebar');
+  if (!slot || !sidebar || !ow?.windows || !id) return;
   let SDK: AdClass | undefined,
     nativeVisible = false,
     onscreen = false,
@@ -30,8 +31,8 @@ export function startDesktopAd(ow: any, id: string): void {
   const manage = adLifecycle(
     () =>
       new SDK!(slot, {
-        size: { width: 400, height: 60 },
-        containerId: 'dyn_400x60_dt_foot',
+        size: { width: 300, height: 250 },
+        containerId: 'dyn_300x250_dt_left',
       }),
   );
   const sync = () => {
@@ -42,6 +43,7 @@ export function startDesktopAd(ow: any, id: string): void {
           !disposed &&
           nativeVisible &&
           !document.hidden &&
+          !sidebar.hidden &&
           onscreen &&
           !document.querySelector('.first-run:not([hidden])'),
       );
@@ -90,6 +92,22 @@ export function startDesktopAd(ow: any, id: string): void {
       attributeFilter: ['hidden', 'class'],
     }),
   );
+  // The shared content slot remains active across Build/Matches, but entering
+  // Settings stops the SDK instance. Re-entering content must wait for a new
+  // intersection check, not reuse stale visibility from before Settings.
+  let sidebarHidden = sidebar.hidden;
+  const workspaceObserver = new MutationObserver(() => {
+    if (sidebar.hidden === sidebarHidden) return;
+    sidebarHidden = sidebar.hidden;
+    onscreen = false;
+    observer.unobserve(slot);
+    observer.observe(slot);
+    sync();
+  });
+  workspaceObserver.observe(sidebar, {
+    attributes: true,
+    attributeFilter: ['hidden'],
+  });
   document.addEventListener('visibilitychange', sync);
   const script = document.createElement('script');
   script.async = true;
@@ -108,6 +126,7 @@ export function startDesktopAd(ow: any, id: string): void {
       sync();
       observer.disconnect();
       overlays.disconnect();
+      workspaceObserver.disconnect();
       document.removeEventListener('visibilitychange', sync);
       ow.windows.onStateChanged?.removeListener?.(change);
     },

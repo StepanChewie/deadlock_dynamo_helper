@@ -105,6 +105,7 @@ const elementIds = [
   'post-match-feedback-reasons',
   'build-workspace',
   'settings-workspace',
+  'ad-sidebar',
   'nav-build',
   'nav-settings',
   'hint-hotkey-toggle',
@@ -817,6 +818,7 @@ describe('Dynamo Lab desktop workspaces', () => {
     expect(readActiveWorkspace()).toBe('build');
     expect(elements.get('build-workspace')?.hidden).toBe(false);
     expect(elements.get('settings-workspace')?.hidden).toBe(true);
+    expect(elements.get('ad-sidebar')?.hidden).toBe(false);
     expect(elements.get('nav-build')?.attributes.get('aria-current')).toBe('page');
     expect(elements.get('nav-settings')?.attributes.has('aria-current')).toBe(false);
   });
@@ -830,10 +832,19 @@ describe('Dynamo Lab desktop workspaces', () => {
     expect(readActiveWorkspace()).toBe('settings');
     expect(elements.get('build-workspace')?.hidden).toBe(true);
     expect(elements.get('settings-workspace')?.hidden).toBe(false);
+    expect(elements.get('ad-sidebar')?.hidden).toBe(true);
     expect(elements.get('nav-settings')?.attributes.get('aria-current')).toBe('page');
     expect(elements.get('nav-build')?.attributes.has('aria-current')).toBe(false);
     expect(elements.get('nav-settings')?.className).toContain('is-active');
     expect(elements.get('nav-build')?.className).not.toContain('is-active');
+  });
+
+  it('hides the ad slot on Settings and restores it on the build page', () => {
+    showWorkspace('settings');
+    expect(elements.get('ad-sidebar')?.hidden).toBe(true);
+
+    showWorkspace('build');
+    expect(elements.get('ad-sidebar')?.hidden).toBe(false);
   });
 
   it('leaves the rendered route in place when the player visits Settings', () => {
