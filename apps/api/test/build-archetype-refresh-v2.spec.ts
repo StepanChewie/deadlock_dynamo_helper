@@ -142,8 +142,21 @@ describe('BuildArchetypeRefreshV2Service', () => {
     expect(publishedSnapshot.archetypes[0].sourceProfileAccountIds).toHaveLength(10);
   });
 
-  it('does not publish partial top-ten input and therefore cannot replace the active snapshot', async () => {
-    const source = sourceStore(9);
+  it('publishes from as few as five profiles', async () => {
+    const fixture = service(sourceStore(5));
+
+    const result = await fixture.service.refreshHero(HERO_ID, {
+      rulesetVersion: RULESET,
+      catalogSha256: CATALOG_SHA,
+      statlockerPatchId: PATCH,
+    });
+
+    expect(result.published).toBe(true);
+    expect(result.sourceProfiles).toHaveLength(5);
+  });
+
+  it('does not publish below five profiles and therefore cannot replace the active snapshot', async () => {
+    const source = sourceStore(4);
     const fixture = service(source);
 
     const result = await fixture.service.refreshHero(HERO_ID, {
@@ -172,10 +185,30 @@ describe('BuildArchetypeRefreshV2Service', () => {
       statlockerPatchId: PATCH,
     });
 
-    expect(result.published).toBe(false);
-    expect(result.reasonCodes).toContain('INSUFFICIENT_TOP_TEN_PROFILES');
+    expect(result.published).toBe(true);
+    expect(result.sourceProfiles).toHaveLength(9);
     expect(result.sourceProfiles.map((entry) => entry.accountId)).not.toContain('p11');
-    expect(fixture.published.publishValidated).not.toHaveBeenCalled();
+  });
+
+  it('skips one unreadable profile instead of rejecting the hero', async () => {
+    const source = sourceStore(10);
+    const originalGetActive = source.getActive.bind(source);
+    source.getActive = jest.fn((input: any) => {
+      const row = originalGetActive(input);
+      return input.dataset === 'PRO_BUILD_ANALYSIS' && input.scopeKey.endsWith(':p04')
+        ? { ...row, payload: { ...row.payload, items: [] } }
+        : row;
+    });
+    const fixture = service(source);
+
+    const result = await fixture.service.refreshHero(HERO_ID, {
+      rulesetVersion: RULESET,
+      catalogSha256: CATALOG_SHA,
+      statlockerPatchId: PATCH,
+    });
+
+    expect(result.published).toBe(true);
+    expect(result.sourceProfiles.map((entry) => entry.accountId)).not.toContain('p04');
   });
 
   it('ignores catalog metadata rows without an inventory slot type', async () => {
@@ -198,5 +231,27 @@ describe('BuildArchetypeRefreshV2Service', () => {
 
     expect(result.published).toBe(true);
     expect(fixture.published.publishValidated).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops an item the catalog no longer has instead of losing every profile that bought it', async () => {
+    const source = sourceStore(10);
+    const original = source.getActive.getMockImplementation();
+    source.getActive.mockImplementation((input: any) => {
+      const row = original(input);
+      if (!row || input.dataset !== 'PRO_BUILD_ANALYSIS') return row;
+      const removed = { ...row.payload.items[1], itemId: 999, relationships: [] };
+      return { ...row, payload: { ...row.payload, items: [...row.payload.items, removed] } };
+    });
+    const fixture = service(source);
+
+    const result = await fixture.service.refreshHero(HERO_ID, {
+      rulesetVersion: RULESET,
+      catalogSha256: CATALOG_SHA,
+      statlockerPatchId: PATCH,
+    });
+
+    expect(result.published).toBe(true);
+    expect(result.sourceProfiles).toHaveLength(10);
+    expect(result.snapshot?.archetypes[0].items.map((item) => item.itemId)).toEqual([1, 2]);
   });
 });

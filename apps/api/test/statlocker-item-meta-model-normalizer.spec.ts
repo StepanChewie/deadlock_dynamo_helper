@@ -95,4 +95,31 @@ describe('Statlocker Item Meta Model lifecycle normalization', () => {
       sampleSize: expected.items[0].sampleSize,
     });
   });
+
+  it('keeps evidence for items Valve renamed after the reference seed was captured', () => {
+    const raw = loadJson('billy.raw.json') as { items: Record<string, unknown>[] };
+    const expected = loadExpected();
+    const renamed = {
+      items: [
+        { ...raw.items[0], item: 'Spirit Shredder' },
+        { ...raw.items[0], item: 'Armor Piercer' },
+      ],
+    };
+
+    const normalized = normalizer.normalizeWpaFilteredItems(renamed, expected.patchId, expected.heroId);
+
+    expect(normalized.payload.items.map((item) => item.itemId)).toEqual([673001892, 1144549437]);
+  });
+
+  it('drops only the row of an unknown item instead of losing the whole hero', () => {
+    const raw = loadJson('billy.raw.json') as { items: Record<string, unknown>[] };
+    const expected = loadExpected();
+    const withUnknown = {
+      items: [...raw.items, { ...raw.items[0], item: 'Item Nobody Has Seen Yet' }],
+    };
+
+    const normalized = normalizer.normalizeWpaFilteredItems(withUnknown, expected.patchId, expected.heroId);
+
+    expect(normalized.payload.items).toHaveLength(raw.items.length);
+  });
 });

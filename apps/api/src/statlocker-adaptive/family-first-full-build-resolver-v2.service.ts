@@ -103,6 +103,7 @@ export class FamilyFirstFullBuildResolverV2Service extends FullBuildResolverV2Se
         threatMultiplier: enemy.threatMultiplier,
       })),
       vsHeroRows: input.vsHeroRows,
+      ...(input.wpaPatchData === undefined ? {} : { wpaPatchData: input.wpaPatchData }),
       flexGoalCapacity: input.capacity,
       flexInvestment: buildFlexInvestmentContext(input.itemGraph, input.currentInventoryItemIds),
     });
@@ -365,7 +366,7 @@ function resolveOutsideCompetition(
   const competitors = [
     ...adaptiveFamilies.map((family) => ({
       kind: 'FAMILY' as const,
-      score: family.score,
+      score: family.selectionValue ?? family.score,
       confidence: family.confidence,
       stableId: family.familyId,
       family,

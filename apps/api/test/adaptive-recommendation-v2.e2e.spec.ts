@@ -1,5 +1,6 @@
 import {
   RecommendationItemDefinition,
+  RecommendationItemGraph,
   createRecommendationItemGraph,
 } from '@dynamo-lab/build-domain';
 import { AdaptiveRecommendationV2Controller } from '../src/statlocker-adaptive/adaptive-recommendation-v2.controller';
@@ -321,14 +322,15 @@ function harness(resolverOverride?: { resolve(input: unknown): ResolvedFullBuild
     build: jest.fn(async () => currentDecision),
   };
   const evidence = {
-    resolveLocalPatchId: jest.fn(() => PATCH_ID),
-    getLocalEvidence: jest.fn(() => evidenceBundle()),
+    resolveLocalPatchId: jest.fn((): string | undefined => PATCH_ID),
+    getLocalEvidence: jest.fn((_request: unknown) => evidenceBundle()),
     // `recommend()` observes the decision identity before either lock path.
     warmUpIdentity: jest.fn(),
   };
   const snapshotStore = {
     getActive: jest.fn(async () => snapshot),
     getActiveWithPatch: jest.fn(async () => ({ snapshot, statlockerPatchId: PATCH_ID })),
+    getNewestForHero: jest.fn(async (): Promise<BuildArchetypeSnapshotV2 | undefined> => snapshot),
     getById: jest.fn(async (snapshotId: string) => {
       if (snapshotId !== snapshot.snapshotId) throw new Error(`Unknown snapshot ${snapshotId}`);
       return snapshot;
@@ -382,6 +384,14 @@ function harness(resolverOverride?: { resolve(input: unknown): ResolvedFullBuild
     snapshotStore,
     wpaRepository,
     snapshot,
+    evidence,
+    importNewCatalog(itemGraph?: RecommendationItemGraph) {
+      currentDecision = {
+        ...currentDecision,
+        ...(itemGraph ? { itemGraph } : {}),
+        catalogSha256: 'b'.repeat(64),
+      };
+    },
     setFullRoster() {
       currentDecision = liveDecision(ENEMY_HERO_IDS);
     },
@@ -455,6 +465,62 @@ describe('Adaptive recommendation V2 endpoint', () => {
     expect(h.traceStore.revisions('match-v2-a', 'steam-local')).toHaveLength(2);
     expect(h.traceStore.get('match-v2-a', 'steam-local')?.finalPlan?.desiredState).toBeDefined();
     expect(h.traceStore.get('match-v2-a', 'steam-local')?.finalPlan?.semanticValidation?.valid).toBe(true);
+  });
+
+  it('keeps the locked build when a new item catalog is imported mid-match', async () => {
+    const h = harness();
+    h.setFullRoster();
+    const first = await h.controller.recommend({ matchId: 'match-v2-a', localSteamId: 'steam-local' });
+    h.importNewCatalog();
+
+    const second = await h.controller.recommend({ matchId: 'match-v2-a', localSteamId: 'steam-local' });
+
+    expect(second.ready).toBe(true);
+    expect(second.lock?.snapshotId).toBe(first.lock?.snapshotId);
+    expect(second.fullBuild?.steps.map((step) => step.buyItemId))
+      .toEqual(first.fullBuild?.steps.map((step) => step.buyItemId));
+    expect(second.degradedReasons).toContain('ARCHETYPE_FROM_PREVIOUS_CATALOG');
+    expect(first.degradedReasons).not.toContain('ARCHETYPE_FROM_PREVIOUS_CATALOG');
+    expect(h.evidence.getLocalEvidence).toHaveBeenLastCalledWith(expect.objectContaining({ historical: true }));
+  });
+
+  it('starts a match from the previous build while the new catalog has none yet', async () => {
+    const h = harness();
+    h.setFullRoster();
+    h.importNewCatalog();
+    h.evidence.resolveLocalPatchId.mockReturnValue(undefined);
+
+    const result = await h.controller.recommend({ matchId: 'match-v2-a', localSteamId: 'steam-local' });
+
+    expect(result.ready).toBe(true);
+    expect(result.degradedReasons).toContain('ARCHETYPE_FROM_PREVIOUS_CATALOG');
+  });
+
+  it('reads matchup rows under the new catalog when the refresh has already re-stamped them', async () => {
+    const h = harness();
+    h.setFullRoster();
+    await h.controller.recommend({ matchId: 'match-v2-a', localSteamId: 'steam-local' });
+    h.importNewCatalog();
+    h.wpaRepository.findActive.mockResolvedValueOnce([]);
+
+    const result = await h.controller.recommend({ matchId: 'match-v2-a', localSteamId: 'steam-local' });
+
+    expect(h.wpaRepository.findActive).toHaveBeenLastCalledWith(
+      expect.objectContaining({ catalogSha256: 'b'.repeat(64) }),
+    );
+    expect(result.evidence?.families.find((family) => family.dataset === 'VS_HERO_WPA')?.available).toBe(true);
+  });
+
+  it('refuses the previous build when the new catalog lost one of its items', async () => {
+    const h = harness();
+    h.setFullRoster();
+    h.importNewCatalog(createRecommendationItemGraph([]));
+    h.evidence.resolveLocalPatchId.mockReturnValue(undefined);
+
+    const result = await h.controller.recommend({ matchId: 'match-v2-a', localSteamId: 'steam-local' });
+
+    expect(result.ready).toBe(false);
+    expect(result.blockers).toEqual(['STATLOCKER_PATCH_UNAVAILABLE']);
   });
 
   it('holds instead of exposing an action from a plan that failed validation', async () => {

@@ -1,9 +1,6 @@
 import { Injectable } from '@nestjs/common';
-import {
-  HERO_REFERENCE_SEED,
-  ITEM_REFERENCE_SEED,
-} from '../deadlock-live/reference-data.seed';
 import { StatlockerVsHeroWpaRowV1Entity } from '../deadlock-live/entities/statlocker-vs-hero-wpa-row-v1.entity';
+import { resolveReferenceHeroId, resolveReferenceItemId } from '../deadlock-live/reference-names';
 
 export interface StatlockerVsHeroWpaRowIdentityV1 {
   snapshotId: string;
@@ -40,18 +37,18 @@ export class StatlockerVsHeroWpaRowNormalizerV1Service {
       if (!byHero) continue;
 
       for (const [heroName, rawItems] of Object.entries(byHero).sort(([a], [b]) => a.localeCompare(b))) {
-        const heroId = resolveReferenceId(heroName, HERO_ID_BY_NAME);
+        const heroId = resolveReferenceHeroId(heroName);
         const byItem = optionalRecord(rawItems);
         if (!heroId || !byItem) continue;
 
         for (const [itemName, rawMatchups] of Object.entries(byItem).sort(([a], [b]) => a.localeCompare(b))) {
-          const itemId = resolveReferenceId(itemName, ITEM_ID_BY_NAME);
+          const itemId = resolveReferenceItemId(itemName);
           const matchups = optionalRecord(rawMatchups);
           if (!itemId || !matchups) continue;
 
           for (const [enemyName, rawMatchup] of Object.entries(matchups).sort(([a], [b]) => a.localeCompare(b))) {
             if (enemyName === '_baseline') continue;
-            const enemyHeroId = resolveReferenceId(enemyName, HERO_ID_BY_NAME);
+            const enemyHeroId = resolveReferenceHeroId(enemyName);
             const matchup = optionalRecord(rawMatchup);
             if (!enemyHeroId || !matchup) continue;
 
@@ -88,13 +85,6 @@ export class StatlockerVsHeroWpaRowNormalizerV1Service {
   }
 }
 
-const HERO_ID_BY_NAME = buildReferenceIdMap(
-  HERO_REFERENCE_SEED.map((hero) => ({ id: hero.hero_id, name: hero.name })),
-);
-const ITEM_ID_BY_NAME = buildReferenceIdMap(
-  ITEM_REFERENCE_SEED.map((item) => ({ id: item.itemId, name: item.name })),
-);
-
 function requireRecord(value: unknown, label: string): Record<string, unknown> {
   const record = optionalRecord(value);
   if (!record) throw new StatlockerVsHeroWpaRowNormalizationError(`${label} must be an object`);
@@ -112,26 +102,4 @@ function finiteNumber(value: unknown): number | undefined {
 
 function positiveInteger(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
-}
-
-function buildReferenceIdMap(rows: readonly { id: number; name: string }[]): ReadonlyMap<string, number> {
-  const result = new Map<string, number>();
-  for (const row of rows) {
-    const key = normalizeReferenceName(row.name);
-    if (!result.has(key)) result.set(key, row.id);
-  }
-  return result;
-}
-
-function resolveReferenceId(value: string, ids: ReadonlyMap<string, number>): number | undefined {
-  return ids.get(normalizeReferenceName(value));
-}
-
-function normalizeReferenceName(value: string): string {
-  return value
-    .normalize('NFKD')
-    .toLowerCase()
-    .replace(/&/g, ' and ')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
 }

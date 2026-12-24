@@ -478,4 +478,92 @@ describe('FullBuildReplacementV2Service', () => {
     // large enough same-step buy would also have dropped the closed track.
     expect(result.reasonCodes).toContain('INVEST_PROTECTED');
   });
+
+  describe('keeping the plan completable', () => {
+    const NO_EVIDENCE = { lifecycleEvidence: [] };
+
+    function sellableGraph(costs: Readonly<Record<number, number>>, unsellable: readonly number[] = []) {
+      return createRecommendationItemGraph(PROJECTED_INVENTORY.map((itemId) => ({
+        itemId,
+        name: `item-${itemId}`,
+        slotType: 'weapon' as const,
+        active: false,
+        availableRulesetIds: ['r1'],
+        directPurchaseCost: costs[itemId] ?? 6_400,
+        upgradeRecipes: [],
+        ...(unsellable.includes(itemId) ? {} : { sellTransition: { soulsRefund: 1, returnedItemIds: [] } }),
+      })));
+    }
+
+    it('never sells an item the same plan has just bought', () => {
+      const { service } = makeService(new Map([[31, { marginalGain: 0.5, confidence: 0.6 }]]));
+
+      const result = service.decide({
+        ...makeInput(),
+        initialInventoryItemIds: PROJECTED_INVENTORY.filter((itemId) => itemId !== 30),
+      });
+
+      expect(result).toMatchObject({ kind: 'REPLACE', sellItemId: 31 });
+    });
+
+    it('never sells a held item of a REQUIRED family', () => {
+      const base = archetypeFixture();
+      const archetype = {
+        ...base,
+        families: [{
+          ...base.families![0],
+          familyId: 30,
+          progressionNodes: [{
+            itemId: 30,
+            rawFrequencyTier: 'CORE' as const,
+            progressionRole: 'DEFAULT_TERMINAL' as const,
+            sourceProfileCount: 3,
+            profileCoverage: 1,
+            purchaseRate: 1,
+            timing: { medianBuyTimeS: 100, spreadS: 10, phase: 'EARLY' as const },
+          }],
+        }],
+      };
+      const { service } = makeService(new Map([[31, { marginalGain: 0.5, confidence: 0.6 }]]));
+
+      expect(service.decide(makeInput({ archetype }))).toMatchObject({ kind: 'REPLACE', sellItemId: 31 });
+    });
+
+    it.each(['REQUIRED', 'CHOICE_SELECTED'] as const)(
+      'sells the cheapest sellable item for a %s goal when no candidate has evidence',
+      (goalKind) => {
+        const { service } = makeService(new Map());
+
+        const result = service.decide(makeInput({
+          desiredFamily: desiredFamilyFixture(goalKind),
+          itemGraph: sellableGraph({ 33: 500, 34: 800, 35: 1_600 }, [33]),
+          context: NO_EVIDENCE,
+        }));
+
+        expect(result).toMatchObject({ kind: 'REPLACE', sellItemId: 34 });
+        expect(result.reasonCodes).toContain('SELL_FALLBACK_CHEAPEST');
+      },
+    );
+
+    it('sells an item outside the build before a cheaper one that belongs to it', () => {
+      const { service } = makeService(new Map());
+
+      const result = service.decide(makeInput({
+        archetype: archetypeFixture({ roles: { 34: 'FREQUENT' } }),
+        desiredFamily: desiredFamilyFixture('REQUIRED'),
+        itemGraph: sellableGraph({ 34: 800, 35: 1_600 }),
+        context: NO_EVIDENCE,
+      }));
+
+      expect(result).toMatchObject({ kind: 'REPLACE', sellItemId: 35 });
+    });
+
+    it('still blocks an OPTIONAL goal without evidence', () => {
+      const { service } = makeService(new Map());
+
+      const result = service.decide(makeInput({ itemGraph: sellableGraph({ 34: 800 }), context: NO_EVIDENCE }));
+
+      expect(result.kind).toBe('BLOCKED');
+    });
+  });
 });

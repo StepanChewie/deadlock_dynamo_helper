@@ -19,7 +19,7 @@ import {
   AdaptiveDecisionStateV1,
   AdaptiveDecisionStateV1Service,
 } from './adaptive-decision-state-v1.service';
-import { BuildArchetypeSnapshotV2 } from './build-archetype-v2';
+import { BuildArchetypeSnapshotV2, BuildArchetypeV2 } from './build-archetype-v2';
 import {
   BuildArchetypeSelectionV2,
   BuildArchetypeSelectorV2Service,
@@ -141,7 +141,7 @@ export class AdaptiveRecommendationV2Service {
     if (!Number.isInteger(capacity) || Number(capacity) <= 0) {
       return notReadyRecommendation(decision, ['SLOT_CAPACITY_UNAVAILABLE']);
     }
-    const lifecycleEvidence = await this.loadLifecycleEvidence(decision);
+    const lifecycleEvidence = await this.loadLifecycleEvidence(snapshot);
 
     const previousTrace = this.traceStore.get(request.matchId, decision.localSteamId);
     const resolverInput: FamilyFirstFullBuildLifetimeResolverV2Input & { previousPlan?: ResolvedFullBuildPlanV2 } = {
@@ -231,13 +231,13 @@ export class AdaptiveRecommendationV2Service {
   }
 
   private async loadLifecycleEvidence(
-    decision: AdaptiveDecisionStateV1,
+    snapshot: BuildArchetypeSnapshotV2,
   ): Promise<readonly StatlockerHeroItemLifecycleV1[]> {
     if (!this.lifecycleRepository) return [];
     return this.lifecycleRepository.loadCurrentPatchForHero({
-      heroId: decision.state.heroId,
-      rulesetVersion: decision.rulesetId,
-      catalogSha256: decision.catalogSha256,
+      heroId: snapshot.heroId,
+      rulesetVersion: snapshot.rulesetVersion,
+      catalogSha256: snapshot.catalogSha256,
     });
   }
 
@@ -267,8 +267,8 @@ export class AdaptiveRecommendationV2Service {
       return notReadyRecommendation(decision, ['LOCKED_ARCHETYPE_SELECTION_INVALID']);
     }
     const identity = snapshotIdentity(snapshot);
-    const evidence = this.evidence.getLocalEvidence(identity);
-    const vsHeroRows = await this.queryWpa(identity, enemyHeroIds);
+    const evidence = this.loadEvidence(decision, identity);
+    const vsHeroRows = await this.queryWpa(decision, identity, enemyHeroIds);
     const trace = new BuildDecisionTraceCollectorV2();
     recordSourceTrace(trace, snapshot, evidence, vsHeroRows.length);
     recordReusedSelectionTrace(trace, lock, selection, vsHeroRows.length > 0 ? 1 : 1);
@@ -284,40 +284,12 @@ export class AdaptiveRecommendationV2Service {
       return notReadyRecommendation(decision, ['ENEMY_ROSTER_INCOMPLETE']);
     }
 
-    const statlockerPatchId = this.evidence.resolveLocalPatchId(
-      decision.rulesetId,
-      decision.catalogSha256,
-    );
-    if (!statlockerPatchId) {
-      return notReadyRecommendation(decision, ['STATLOCKER_PATCH_UNAVAILABLE']);
-    }
+    const resolved = await this.resolveSnapshot(decision);
+    if ('blocker' in resolved) return notReadyRecommendation(decision, [resolved.blocker]);
+    const { snapshot, identity: activeIdentity } = resolved;
 
-    let snapshot: BuildArchetypeSnapshotV2;
-    let activeIdentity: BuildArchetypeSnapshotIdentityV2;
-    try {
-      const resolved = await this.snapshotStore.getActiveWithPatch({
-        heroId: decision.state.heroId,
-        rulesetVersion: decision.rulesetId,
-        statlockerPatchId,
-        catalogSha256: decision.catalogSha256,
-      });
-      snapshot = resolved.snapshot;
-      // Use the patch the snapshot was actually built for, not the newest patch
-      // the evidence reports. The WPA rows are stamped with the snapshot's patch
-      // and queryWpa filters on it, so mixing the two loses the matchup evidence
-      // even once the snapshot is found.
-      activeIdentity = {
-        heroId: decision.state.heroId,
-        rulesetVersion: decision.rulesetId,
-        statlockerPatchId: resolved.statlockerPatchId,
-        catalogSha256: decision.catalogSha256,
-      };
-    } catch {
-      return notReadyRecommendation(decision, ['BUILD_ARCHETYPE_V2_UNAVAILABLE']);
-    }
-
-    let evidence = this.evidence.getLocalEvidence(activeIdentity);
-    let vsHeroRows = await this.queryWpa(activeIdentity, enemyHeroIds);
+    let evidence = this.loadEvidence(decision, activeIdentity);
+    let vsHeroRows = await this.queryWpa(decision, activeIdentity, enemyHeroIds);
     let trace = new BuildDecisionTraceCollectorV2();
     recordSourceTrace(trace, snapshot, evidence, vsHeroRows.length);
     const proposedSelection = this.selector.select({
@@ -356,8 +328,8 @@ export class AdaptiveRecommendationV2Service {
 
     enemyHeroIds = normalizeHeroIds(lock.enemyHeroIds);
     const lockedIdentity = snapshotIdentity(lockedSnapshot);
-    evidence = this.evidence.getLocalEvidence(lockedIdentity);
-    vsHeroRows = await this.queryWpa(lockedIdentity, enemyHeroIds);
+    evidence = this.loadEvidence(decision, lockedIdentity);
+    vsHeroRows = await this.queryWpa(decision, lockedIdentity, enemyHeroIds);
     trace = new BuildDecisionTraceCollectorV2();
     recordSourceTrace(trace, lockedSnapshot, evidence, vsHeroRows.length);
     recordReusedSelectionTrace(trace, lock, selection, 1);
@@ -372,18 +344,100 @@ export class AdaptiveRecommendationV2Service {
     };
   }
 
-  private queryWpa(
+  /**
+   * The build for the served catalog, or the hero's previous one while the served
+   * catalog has none yet: an import changes the identity at once, and archetypes
+   * for it are rebuilt hero by hero.
+   */
+  private async resolveSnapshot(
+    decision: AdaptiveDecisionStateV1,
+  ): Promise<{ snapshot: BuildArchetypeSnapshotV2; identity: BuildArchetypeSnapshotIdentityV2 } | { blocker: string }> {
+    const statlockerPatchId = this.evidence.resolveLocalPatchId(decision.rulesetId, decision.catalogSha256);
+    if (statlockerPatchId) {
+      try {
+        const resolved = await this.snapshotStore.getActiveWithPatch({
+          heroId: decision.state.heroId,
+          rulesetVersion: decision.rulesetId,
+          statlockerPatchId,
+          catalogSha256: decision.catalogSha256,
+        });
+        // Use the patch the snapshot was actually built for, not the newest patch
+        // the evidence reports. The WPA rows are stamped with the snapshot's patch
+        // and queryWpa filters on it, so mixing the two loses the matchup evidence
+        // even once the snapshot is found.
+        return {
+          snapshot: resolved.snapshot,
+          identity: {
+            heroId: decision.state.heroId,
+            rulesetVersion: decision.rulesetId,
+            statlockerPatchId: resolved.statlockerPatchId,
+            catalogSha256: decision.catalogSha256,
+          },
+        };
+      } catch {
+        // Nothing for this catalog yet; the previous build below may still fit.
+      }
+    }
+
+    const previous = await this.snapshotStore.getNewestForHero(decision.state.heroId).catch(() => undefined);
+    if (previous && previous.archetypes.every((archetype) => archetypeFitsCatalog(archetype, decision))) {
+      return { snapshot: previous, identity: snapshotIdentity(previous) };
+    }
+    return { blocker: statlockerPatchId ? 'BUILD_ARCHETYPE_V2_UNAVAILABLE' : 'STATLOCKER_PATCH_UNAVAILABLE' };
+  }
+
+  private loadEvidence(
+    decision: AdaptiveDecisionStateV1,
+    identity: BuildArchetypeSnapshotIdentityV2,
+  ): StatlockerEvidenceBundleV1 {
+    if (isServedCatalog(decision, identity)) return this.evidence.getLocalEvidence(identity);
+    const evidence = this.evidence.getLocalEvidence({ ...identity, historical: true });
+    return { ...evidence, degradedReasons: [...evidence.degradedReasons, 'ARCHETYPE_FROM_PREVIOUS_CATALOG'] };
+  }
+
+  private async queryWpa(
+    decision: AdaptiveDecisionStateV1,
     identity: BuildArchetypeSnapshotIdentityV2,
     enemyHeroIds: readonly number[],
   ): Promise<StatlockerVsHeroWpaAggregateSourceV1[]> {
-    return this.wpaRepository.findActive({
+    const query = {
       statlockerPatchId: identity.statlockerPatchId,
       rulesetVersion: identity.rulesetVersion,
       catalogSha256: identity.catalogSha256,
       ourHeroId: identity.heroId,
       enemyHeroIds,
+    };
+    const rows = await this.wpaRepository.findActive(query);
+    if (rows.length > 0 || isServedCatalog(decision, identity)) return rows;
+    // The refresh re-stamps unchanged matchup rows with the served catalog.
+    return this.wpaRepository.findActive({
+      ...query,
+      rulesetVersion: decision.rulesetId,
+      catalogSha256: decision.catalogSha256,
     });
   }
+}
+
+function isServedCatalog(
+  decision: AdaptiveDecisionStateV1,
+  identity: { rulesetVersion: string; catalogSha256: string },
+): boolean {
+  return identity.rulesetVersion === decision.rulesetId &&
+    identity.catalogSha256.toLowerCase() === decision.catalogSha256.toLowerCase();
+}
+
+/** Every item the build can ask for still exists in the served catalog. */
+function archetypeFitsCatalog(archetype: BuildArchetypeV2, decision: AdaptiveDecisionStateV1): boolean {
+  const itemIds = [
+    ...archetype.items.map((item) => item.itemId),
+    ...(archetype.families ?? []).flatMap((family) => [
+      ...family.progressionNodes.map((node) => node.itemId),
+      ...family.terminalCandidates.map((candidate) => candidate.itemId),
+    ]),
+  ];
+  return itemIds.every((itemId) =>
+    decision.itemGraph.getItem(itemId)?.availableRulesetIds.includes(decision.rulesetId),
+  );
 }
 
 function legalStrategicCandidates(decision: AdaptiveDecisionStateV1): ReadonlyMap<number, RecommendationCandidate> {
@@ -479,12 +533,11 @@ function lockedSnapshotCompatibilityBlocker(
   if (snapshot.snapshotId !== lock.snapshotId || snapshot.heroId !== lock.heroId) {
     return 'LOCKED_ARCHETYPE_SNAPSHOT_IDENTITY_MISMATCH';
   }
-  if (snapshot.rulesetVersion !== decision.rulesetId) {
-    return 'LOCKED_ARCHETYPE_RULESET_MISMATCH';
-  }
-  if (snapshot.catalogSha256.toLowerCase() !== decision.catalogSha256.toLowerCase()) {
-    return 'LOCKED_ARCHETYPE_CATALOG_MISMATCH';
-  }
+  if (isServedCatalog(decision, snapshot)) return undefined;
+  // A catalog imported mid-match does not end the lock (ADR-004) while the build can
+  // still be bought.
+  const locked = snapshot.archetypes.find((archetype) => archetype.archetypeId === lock.archetypeId);
+  if (!locked || !archetypeFitsCatalog(locked, decision)) return 'LOCKED_ARCHETYPE_CATALOG_MISMATCH';
   return undefined;
 }
 
@@ -612,7 +665,7 @@ function evidenceSummary(
         available: snapshot.sourceProfileAccountIds.length > 0,
         snapshotId: snapshot.snapshotId,
         rowCount: snapshot.sourceProfileAccountIds.length,
-        confidence: snapshot.sourceProfileAccountIds.length === 10 ? 1 : 0,
+        confidence: Math.min(1, snapshot.sourceProfileAccountIds.length / 10),
         reasonCodes: snapshot.sourceProfileAccountIds.length === 10 ? [] : ['PRO_BUILD_PROFILE_COUNT_INCOMPLETE'],
       },
       {

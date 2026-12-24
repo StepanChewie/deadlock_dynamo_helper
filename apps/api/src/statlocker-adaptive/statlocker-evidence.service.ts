@@ -24,6 +24,11 @@ export interface StatlockerEvidenceRequestV1 {
   catalogSha256: string;
   statlockerPatchId: string;
   nowMs?: number;
+  /**
+   * The request reads evidence of a catalog that is no longer served. The refresh
+   * must keep collecting for the current one, so its identity is left alone.
+   */
+  historical?: boolean;
 }
 
 export interface StatlockerEvidenceBundleV1 {
@@ -105,10 +110,12 @@ export class StatlockerEvidenceService {
   getLocalEvidence(input: StatlockerEvidenceRequestV1): StatlockerEvidenceBundleV1 {
     validateRequest(input);
     const nowMs = input.nowMs ?? Date.now();
-    this.refresh.observeGameIdentity({
-      rulesetVersion: input.rulesetVersion,
-      catalogSha256: input.catalogSha256,
-    }, nowMs);
+    if (!input.historical) {
+      this.refresh.observeGameIdentity({
+        rulesetVersion: input.rulesetVersion,
+        catalogSha256: input.catalogSha256,
+      }, nowMs);
+    }
     this.refresh.observeActiveHero(input.heroId, nowMs);
     const rows = this.store.listActive();
     const byDataset = {} as Record<AdaptiveScoringDatasetV1, StatlockerEvidenceFamilyV1>;

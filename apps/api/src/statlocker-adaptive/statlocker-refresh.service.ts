@@ -2,8 +2,10 @@ import { Injectable, Logger, OnApplicationBootstrap, Optional } from '@nestjs/co
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { referenceHeroIds } from '../deadlock-live/reference-names';
 import { RecommendationItemCatalogVersionV1 } from '../deadlock-live/entities/recommendation-item-catalog-version-v1.entity';
 import {
+  StatlockerBrowserCollectionResultV1,
   StatlockerBrowserCollectorService,
   StatlockerCollectedDatasetV1,
   StatlockerCollectionTargetV1,
@@ -11,7 +13,6 @@ import {
 import { BuildArchetypeRefreshV2Service } from './build-archetype-refresh-v2.service';
 import { BuildArchetypeSnapshotStoreV2Service } from './build-archetype-snapshot-store-v2.service';
 import { BuildSkeletonService } from './build-skeleton.service';
-import { STATLOCKER_HERO_IDS_V1 } from './statlocker-hero-pool';
 import { StatlockerNormalizerService } from './statlocker-normalizer.service';
 import {
   StatlockerNormalizedDatasetV1,
@@ -27,6 +28,11 @@ export interface StatlockerGameIdentityV1 {
   catalogSha256: string;
 }
 
+export interface StatlockerArchetypeRejectionV1 {
+  heroId: number;
+  reasonCodes: readonly string[];
+}
+
 export interface StatlockerRefreshStatusV1 {
   activeHeroIds: readonly number[];
   inFlightKeys: readonly string[];
@@ -39,6 +45,9 @@ export interface StatlockerRefreshStatusV1 {
   // every day while being perfectly fresh, so row age alone cannot tell a healthy
   // refresh from one that has silently stopped.
   vsHeroWpaLastCheckAt?: string;
+  // Heroes whose last archetype build was refused, and why. Without it a hero with
+  // no build looks exactly like a hero nobody has refreshed yet.
+  archetypeRejections: readonly StatlockerArchetypeRejectionV1[];
   identity?: StatlockerGameIdentityV1;
 }
 
@@ -59,6 +68,11 @@ const VS_HERO_WPA_REFRESH_TTL_MS = 24 * HOUR;
 // a single timeout - and the 258 MB fetch is precisely the one that times out.
 const GLOBAL_RETRY_TTL_MS = 30 * MINUTE;
 const HERO_REFRESH_TTL_MS = 36 * HOUR;
+// A hero that came back with holes keeps what it has and is looked at again sooner.
+const HERO_RETRY_TTL_MS = 2 * HOUR;
+// A hero whose archetype could not be built is collected again after this pause, not
+// on every request and every tick: each attempt is a browser session with 11 fetches.
+const ARCHETYPE_RETRY_TTL_MS = 15 * MINUTE;
 const DEFAULT_ACTIVE_HERO_TTL_MS = 30 * MINUTE;
 const MAX_PROFILES_PER_HERO = 10;
 const SNAPSHOT_SCHEMA_VERSION = 'statlocker-evidence-v1';
@@ -72,6 +86,8 @@ export class StatlockerRefreshService implements OnApplicationBootstrap {
   private readonly activeHeroes = new Map<number, number>();
   private readonly lastSuccessByKey = new Map<string, number>();
   private readonly lastFailureByKey = new Map<string, number>();
+  private readonly archetypeRejections = new Map<number, readonly string[]>();
+  private readonly lastArchetypeAttempt = new Map<string, number>();
   private lastVsHeroWpaCheckAt?: string;
   private readonly inFlight = new Map<string, Promise<void>>();
   private readonly activeHeroTtlMs = readBoundedMs(
@@ -113,6 +129,7 @@ export class StatlockerRefreshService implements OnApplicationBootstrap {
     };
     if (changed) {
       this.lastSuccessByKey.clear();
+      this.archetypeRejections.clear();
       this.poolCursor = 0;
     }
   }
@@ -296,40 +313,30 @@ export class StatlockerRefreshService implements OnApplicationBootstrap {
         );
         await this.publishObservation(leaderboard, identity, leaderboardRaw);
 
+        const problems: string[] = [];
         const profiles = leaderboard.payload.profiles.slice(0, MAX_PROFILES_PER_HERO);
         if (profiles.length > 0) {
-          const targets: StatlockerCollectionTargetV1[] = profiles.map((profile) => ({
+          await this.collectHeroDatasets(profiles.map((profile) => ({
             dataset: 'PRO_BUILD_ANALYSIS',
             scopeKey: `hero:${heroId}:account:${profile.accountId}`,
             heroId,
             accountId: profile.accountId,
-          }));
-          const profileResult = await this.collector.collectBatch(targets);
-          for (const dataset of profileResult.datasets) {
-            const accountId = accountIdFromScope(dataset.scopeKey);
-            const normalized = this.normalizer.normalizeProBuildAnalysis(
-              dataset.data,
-              profileResult.statlockerPatchId,
-              accountId,
-              heroId,
-            );
-            await this.publishObservation(normalized, identity, dataset);
-          }
+          })), identity, problems);
         }
 
-        const lifecycleResult = await this.collector.collectBatch([
-          { dataset: 'WPA_FILTERED_ITEMS', scopeKey: `hero:${heroId}`, heroId },
-        ]);
-        for (const dataset of lifecycleResult.datasets) {
-          const normalized = this.normalizeCollected(dataset, lifecycleResult.statlockerPatchId);
-          await this.publishObservation(normalized, identity, dataset);
-        }
+        // The archetype needs only the leaderboard and the profiles, so it is built
+        // before the lifecycle dataset: losing that one must not cost the hero its build.
+        this.lastArchetypeAttempt.set(
+          archetypeAttemptKey(heroId, identity, leaderboardResult.statlockerPatchId),
+          nowMs,
+        );
+        await this.refreshArchetype(heroId, identity, leaderboardResult.statlockerPatchId, nowMs);
 
-        await this.archetypeRefreshV2?.refreshHero(heroId, {
-          rulesetVersion: identity.rulesetVersion,
-          catalogSha256: identity.catalogSha256,
-          statlockerPatchId: leaderboardResult.statlockerPatchId,
-        }, nowMs);
+        await this.collectHeroDatasets(
+          [{ dataset: 'WPA_FILTERED_ITEMS', scopeKey: `hero:${heroId}`, heroId }],
+          identity,
+          problems,
+        );
 
         await this.skeleton?.rebuild({
           heroId,
@@ -339,6 +346,13 @@ export class StatlockerRefreshService implements OnApplicationBootstrap {
         });
         this.lastSuccessByKey.set(key, nowMs);
         this.markSuccess(nowMs);
+        if (problems.length > 0) {
+          this.lastFailureByKey.set(key, nowMs);
+          this.lastError = `hero ${heroId} partial refresh: ${problems.join('; ')}`;
+          this.logger.warn(this.lastError);
+        } else {
+          this.lastFailureByKey.delete(key);
+        }
       } catch (error) {
         this.lastError = describeError(error);
         throw error;
@@ -381,6 +395,9 @@ export class StatlockerRefreshService implements OnApplicationBootstrap {
       lastSuccessAt: this.lastSuccessAt,
       lastError: this.lastError,
       vsHeroWpaLastCheckAt: this.lastVsHeroWpaCheckAt,
+      archetypeRejections: [...this.archetypeRejections.entries()]
+        .sort(([a], [b]) => a - b)
+        .map(([heroId, reasonCodes]) => ({ heroId, reasonCodes })),
       identity: this.identity ? { ...this.identity } : undefined,
     };
   }
@@ -411,13 +428,9 @@ export class StatlockerRefreshService implements OnApplicationBootstrap {
       );
       const statlockerPatchId = this.resolveCurrentV2PatchId(rows);
       if (!statlockerPatchId) return;
-      for (const heroId of STATLOCKER_HERO_IDS_V1) {
+      for (const heroId of referenceHeroIds()) {
         try {
-          await this.archetypeRefreshV2?.refreshHero(heroId, {
-            rulesetVersion: identity.rulesetVersion,
-            catalogSha256: identity.catalogSha256,
-            statlockerPatchId,
-          });
+          await this.refreshArchetype(heroId, identity, statlockerPatchId, Date.now());
         } catch (error) {
           this.logger.error(`Startup archetype recompile failed for hero ${heroId}: ${describeError(error)}`);
         }
@@ -442,12 +455,12 @@ export class StatlockerRefreshService implements OnApplicationBootstrap {
   }
 
   private async takeNextDuePoolHero(identity: StatlockerGameIdentityV1, nowMs: number): Promise<number | undefined> {
-    if (STATLOCKER_HERO_IDS_V1.length === 0) return undefined;
-    for (let offset = 0; offset < STATLOCKER_HERO_IDS_V1.length; offset += 1) {
-      const index = (this.poolCursor + offset) % STATLOCKER_HERO_IDS_V1.length;
-      const heroId = STATLOCKER_HERO_IDS_V1[index];
+    const heroIds = referenceHeroIds();
+    for (let offset = 0; offset < heroIds.length; offset += 1) {
+      const index = (this.poolCursor + offset) % heroIds.length;
+      const heroId = heroIds[index];
       if (!(await this.isHeroDue(identity, heroId, nowMs))) continue;
-      this.poolCursor = (index + 1) % STATLOCKER_HERO_IDS_V1.length;
+      this.poolCursor = (index + 1) % heroIds.length;
       return heroId;
     }
     return undefined;
@@ -477,12 +490,15 @@ export class StatlockerRefreshService implements OnApplicationBootstrap {
         statlockerPatchId: currentV2PatchId,
         catalogSha256: identity.catalogSha256,
       });
-      if (!hasActiveV2) return true;
+      if (!hasActiveV2) {
+        // Keyed by patch, so a new patch is collected at once.
+        const attemptedAt = this.lastArchetypeAttempt.get(archetypeAttemptKey(heroId, identity, currentV2PatchId));
+        return attemptedAt === undefined || nowMs - attemptedAt >= ARCHETYPE_RETRY_TTL_MS;
+      }
     }
 
     const key = this.heroRefreshKey(identity, heroId);
-    const inMemorySuccess = this.lastSuccessByKey.get(key);
-    if (inMemorySuccess !== undefined) return nowMs - inMemorySuccess >= HERO_REFRESH_TTL_MS;
+    if (this.lastSuccessByKey.has(key)) return this.isDue(key, HERO_REFRESH_TTL_MS, nowMs, HERO_RETRY_TTL_MS);
 
     const latestConsensusSnapshot = rows
       .filter((row) =>
@@ -496,6 +512,53 @@ export class StatlockerRefreshService implements OnApplicationBootstrap {
     if (latestHeroSnapshot && latestConsensusSnapshot.fetchedAt < latestHeroSnapshot.fetchedAt) return true;
 
     return !latestHeroSnapshot || nowMs - latestHeroSnapshot.fetchedAt.getTime() >= HERO_REFRESH_TTL_MS;
+  }
+
+  /** Publishes every readable dataset and notes the rest in `problems` instead of throwing. */
+  private async collectHeroDatasets(
+    targets: readonly StatlockerCollectionTargetV1[],
+    identity: StatlockerGameIdentityV1,
+    problems: string[],
+  ): Promise<void> {
+    let result: StatlockerBrowserCollectionResultV1;
+    try {
+      result = await this.collector.collectBatch(targets);
+    } catch (error) {
+      problems.push(`${targets[0].dataset} collection: ${describeError(error)}`);
+      return;
+    }
+    for (const failure of result.failures) problems.push(`${failure.dataset}: ${failure.error}`);
+    for (const dataset of result.datasets) {
+      let normalized: StatlockerNormalizedDatasetV1;
+      try {
+        normalized = this.normalizeCollected(dataset, result.statlockerPatchId);
+      } catch (error) {
+        problems.push(describeError(error));
+        continue;
+      }
+      await this.publishObservation(normalized, identity, dataset);
+    }
+  }
+
+  private async refreshArchetype(
+    heroId: number,
+    identity: StatlockerGameIdentityV1,
+    statlockerPatchId: string,
+    nowMs: number,
+  ): Promise<void> {
+    const result = await this.archetypeRefreshV2?.refreshHero(heroId, {
+      rulesetVersion: identity.rulesetVersion,
+      catalogSha256: identity.catalogSha256,
+      statlockerPatchId,
+    }, nowMs);
+    if (!result) return;
+    if (result.published) {
+      this.archetypeRejections.delete(heroId);
+      return;
+    }
+    const reasonCodes = [...result.reasonCodes, ...(result.quality?.reasonCodes ?? [])];
+    this.archetypeRejections.set(heroId, reasonCodes);
+    this.logger.warn(`hero ${heroId}: archetype not published [${reasonCodes.join(', ')}]`);
   }
 
   private normalizeCollected(
@@ -551,14 +614,14 @@ export class StatlockerRefreshService implements OnApplicationBootstrap {
     return promise;
   }
 
-  private isDue(key: string, ttlMs: number, nowMs: number): boolean {
+  private isDue(key: string, ttlMs: number, nowMs: number, retryTtlMs = GLOBAL_RETRY_TTL_MS): boolean {
     const lastSuccess = this.lastSuccessByKey.get(key);
     // Never succeeded - which includes just after an identity change, since that
     // clears the map - so there is nothing to wait out.
     if (lastSuccess === undefined) return true;
     if (nowMs - lastSuccess >= ttlMs) return true;
     const failedAt = this.lastFailureByKey.get(key);
-    return failedAt !== undefined && nowMs - failedAt >= GLOBAL_RETRY_TTL_MS;
+    return failedAt !== undefined && nowMs - failedAt >= retryTtlMs;
   }
 
   private recordGlobalOutcome(
@@ -614,6 +677,10 @@ export class StatlockerRefreshService implements OnApplicationBootstrap {
     this.lastSuccessAt = new Date(nowMs).toISOString();
     this.lastError = undefined;
   }
+}
+
+function archetypeAttemptKey(heroId: number, identity: StatlockerGameIdentityV1, statlockerPatchId: string): string {
+  return [heroId, identity.rulesetVersion, identity.catalogSha256, statlockerPatchId].join('|');
 }
 
 function validateIdentity(identity: StatlockerGameIdentityV1): void {

@@ -43,6 +43,11 @@ export interface FullBuildReplacementV2Input {
   buyItemId: number;
   projectedInventoryItemIds: readonly number[];
   activeProgressionProtectedItemIds: ReadonlySet<number>;
+  /**
+   * What the player held before this plan started. Projected items missing from it
+   * were bought by the plan itself and are never sold back.
+   */
+  initialInventoryItemIds?: readonly number[];
   itemGraph: RecommendationItemGraph;
   rulesetId: string;
   context: FullBuildReplacementContextV2;
@@ -67,6 +72,7 @@ interface RankedSellCandidateV2 {
 
 const ITEM_META_EVIDENCE_MISSING = 'ITEM_META_EVIDENCE_MISSING';
 const SELL_CANDIDATE_LIFECYCLE_MISSING = 'SELL_CANDIDATE_LIFECYCLE_MISSING';
+const SELL_FALLBACK_CHEAPEST = 'SELL_FALLBACK_CHEAPEST';
 const REPLACEMENT_GAIN_BELOW_THRESHOLD = 'REPLACEMENT_GAIN_BELOW_THRESHOLD';
 const REPLACEMENT_CONFIDENCE_BELOW_MINIMUM = 'REPLACEMENT_CONFIDENCE_BELOW_MINIMUM';
 
@@ -78,9 +84,14 @@ const REPLACEMENT_CONFIDENCE_BELOW_MINIMUM = 'REPLACEMENT_CONFIDENCE_BELOW_MINIM
  * catalog sellability filter until a verified sellability fact exists), minus
  * team matchup protection, joined to verified lifecycle evidence, gated by the
  * incoming goal kind over the exact REPLACE simulation, then Pareto-ranked on
- * the full hero lifecycle distribution. Historical REQUIRED status of a held
- * item is not permanent protection: only the caller-supplied active-progression
- * set, confirmed progression dependencies, and matchup evidence protect.
+ * the full hero lifecycle distribution. Items the plan bought itself and held
+ * items of REQUIRED families are never sold: the plan must end with every
+ * REQUIRED family satisfied, so selling one only produces a rejected plan.
+ *
+ * A REQUIRED or selected CHOICE goal must not fail for lack of sell evidence.
+ * When the evidence-based order finds nothing, the cheapest sellable item among
+ * the unprotected ones goes, starting with items outside the build. Protected
+ * items stay protected even then.
  */
 @Injectable()
 export class FullBuildReplacementV2Service {
@@ -92,18 +103,26 @@ export class FullBuildReplacementV2Service {
   ) {}
 
   decide(input: FullBuildReplacementV2Input): FullBuildReplacementV2Result {
-    const config = this.config ?? STATLOCKER_BUILD_V2_CONFIG;
     const diagnostics: string[] = [];
+    const safe = this.safeSellItemIds(input, diagnostics);
+    const decision = this.decideByEvidence(input, safe, diagnostics);
+    if (decision.kind === 'REPLACE' || !isMandatoryGoal(input.desiredFamily)) return decision;
 
-    // Steps 1-3: held items, minus active-progression protection, minus
-    // held dependencies of the target progression being executed.
-    const dependencies = progressionDependencyItemIds(
-      resolveDesiredFamily(input.archetype, input.desiredFamily)?.progressionEdges ?? [],
-      input.buyItemId,
-    );
-    const candidates = dedupeItemIds(input.projectedInventoryItemIds)
-      .filter((itemId) => !input.activeProgressionProtectedItemIds.has(itemId))
-      .filter((itemId) => !dependencies.has(itemId))
+    const sellItemId = cheapestSellableItemId(input, safe);
+    if (sellItemId === undefined) return decision;
+    return {
+      kind: 'REPLACE',
+      sellItemId,
+      reasonCodes: [SELL_FALLBACK_CHEAPEST, ...decision.reasonCodes],
+    };
+  }
+
+  /** Steps 1-5: held items that no protection rule keeps. */
+  private safeSellItemIds(input: FullBuildReplacementV2Input, diagnostics: string[]): number[] {
+    const config = this.config ?? STATLOCKER_BUILD_V2_CONFIG;
+    const required = familyItemIds(input.archetype, (family) => family.requirement === 'REQUIRED');
+
+    const candidates = releasableItemIds(input)
       .filter((itemId) => {
         // Hard invest guard: a sale that would drop an already-closed invest
         // track below the breakpoint is forbidden unless the same-step buy
@@ -140,7 +159,15 @@ export class FullBuildReplacementV2Service {
       }
       if (protection.protected) protectedItemIds.add(itemId);
     }
-    const unprotected = candidates.filter((itemId) => !protectedItemIds.has(itemId));
+    return candidates.filter((itemId) => !protectedItemIds.has(itemId) && !required.has(itemId));
+  }
+
+  private decideByEvidence(
+    input: FullBuildReplacementV2Input,
+    safe: readonly number[],
+    diagnostics: readonly string[],
+  ): FullBuildReplacementV2Result {
+    const config = this.config ?? STATLOCKER_BUILD_V2_CONFIG;
 
     // Step 6: join the remaining candidates to verified lifecycle evidence for
     // this hero. Without evidence a candidate has no sell coordinates and is
@@ -151,7 +178,7 @@ export class FullBuildReplacementV2Service {
     const evidenceByItemId = new Map(heroEvidence.map((row) => [row.itemId, row]));
     const rankable: RankedSellCandidateV2[] = [];
     let lifecycleMissing = false;
-    for (const itemId of unprotected) {
+    for (const itemId of safe) {
       const row = evidenceByItemId.get(itemId);
       if (!row) {
         lifecycleMissing = true;
@@ -174,9 +201,7 @@ export class FullBuildReplacementV2Service {
     // non-negative marginal gain; OPTIONAL and SITUATIONAL goals must clear
     // the sold-role improvement threshold and the configured confidence
     // minimum. Neither path bypasses the step 2-5 hard protections.
-    const bypassGainThreshold =
-      input.desiredFamily.goalKind === 'REQUIRED' ||
-      input.desiredFamily.goalKind === 'CHOICE_SELECTED';
+    const bypassGainThreshold = isMandatoryGoal(input.desiredFamily);
     const minConfidence = config.outsideMatchupDiscovery.replacementMinConfidence;
     const survivors: RankedSellCandidateV2[] = [];
     let gainBelowThreshold = false;
@@ -239,6 +264,51 @@ export class FullBuildReplacementV2Service {
     if (lifecycleMissing) reasonCodes.push(SELL_CANDIDATE_LIFECYCLE_MISSING);
     return { kind: 'REPLACE', sellItemId: pick.itemId, reasonCodes };
   }
+}
+
+function isMandatoryGoal(desiredFamily: DesiredFamilyStateV2): boolean {
+  return desiredFamily.goalKind === 'REQUIRED' || desiredFamily.goalKind === 'CHOICE_SELECTED';
+}
+
+/**
+ * Steps 1-3: held items, minus active-progression protection, minus held
+ * dependencies of the target progression, minus items the plan bought itself.
+ */
+function releasableItemIds(input: FullBuildReplacementV2Input): number[] {
+  const dependencies = progressionDependencyItemIds(
+    resolveDesiredFamily(input.archetype, input.desiredFamily)?.progressionEdges ?? [],
+    input.buyItemId,
+  );
+  const initial = new Set(input.initialInventoryItemIds ?? input.projectedInventoryItemIds);
+  return dedupeItemIds(input.projectedInventoryItemIds).filter((itemId) =>
+    initial.has(itemId) &&
+    !dependencies.has(itemId) &&
+    !input.activeProgressionProtectedItemIds.has(itemId),
+  );
+}
+
+function cheapestSellableItemId(
+  input: FullBuildReplacementV2Input,
+  safe: readonly number[],
+): number | undefined {
+  const inBuild = familyItemIds(input.archetype, () => true);
+  for (const item of input.archetype.items) inBuild.add(item.itemId);
+  const cost = (itemId: number) =>
+    input.itemGraph.getItem(itemId)?.directPurchaseCost ?? Number.MAX_SAFE_INTEGER;
+  return safe
+    .filter((itemId) => input.itemGraph.getItem(itemId)?.sellTransition)
+    .sort((left, right) =>
+      Number(inBuild.has(left)) - Number(inBuild.has(right)) || cost(left) - cost(right) || left - right,
+    )[0];
+}
+
+function familyItemIds(
+  archetype: BuildArchetypeV2,
+  matches: (family: BuildArchetypeFamilyV2) => boolean,
+): Set<number> {
+  return new Set((archetype.families ?? [])
+    .filter(matches)
+    .flatMap((family) => family.progressionNodes.map((node) => node.itemId)));
 }
 
 function resolveDesiredFamily(

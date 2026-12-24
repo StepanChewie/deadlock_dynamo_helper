@@ -84,33 +84,59 @@ export class RecommendationEconomyRulesBootstrapV1Service implements OnModuleIni
         });
         for (const version of versions) {
           if (!version.rulesetKey || !version.payloadSha256) continue;
-          const existing = await this.economyRulesStore.resolveExact(
-            version.rulesetKey,
-            version.payloadSha256,
-          );
-          // Only a version with no entry at all is published.
-          //
-          // Replacing an existing entry was tried and does not work from here:
-          // resolveExact parses the payload column and does not return `source`,
-          // which lives in its own column, so there is no way to tell our own
-          // canonical row from an operator's. It is also unnecessary - the
-          // generator now always writes the pricing policy, so a catalog
-          // imported from here on gets a usable entry the first time.
-          if (existing) continue;
-
-          await this.publishEconomyRules({
-            snapshotId: `canonical:${version.rulesetKey}:${version.payloadSha256.slice(0, 16)}`,
-            source: 'canonical-deadlock-universal-v1',
-            verifiedAt: new Date(),
-            rules: createCanonicalEconomyRulesV1(version.rulesetKey, version.payloadSha256),
-          });
-          this.bootstrapEconomyRulesCount += 1;
+          await this.publishMissingRules(version.rulesetKey, version.payloadSha256);
         }
       } catch (error) {
         this.lastError = describeError(error);
         this.logger.warn(`Failed to auto-bootstrap canonical economy rules: ${describeError(error)}`);
       }
     }
+  }
+
+  /**
+   * Rules for one catalog, publishing the canonical ones when it has none.
+   *
+   * The catalog is re-imported every 15 minutes while `onModuleInit` runs once, so
+   * a catalog imported in between had no rules, and with them no upgrade recipes,
+   * until the next restart. Asking here closes that gap at the first request.
+   */
+  async ensureRules(rulesetId: string, catalogSha256: string): Promise<RecommendationEconomyRulesV1> {
+    try {
+      const { rules, created } = await this.publishMissingRules(rulesetId, catalogSha256);
+      if (created) this.logger.log(`Published canonical economy rules for ${rulesetId}`);
+      return rules;
+    } catch (error) {
+      this.lastError = describeError(error);
+      this.logger.warn(`Failed to publish economy rules for ${rulesetId}: ${describeError(error)}`);
+      return createCanonicalEconomyRulesV1(rulesetId, catalogSha256);
+    }
+  }
+
+  /**
+   * Only a version with no entry at all is published.
+   *
+   * Replacing an existing entry was tried and does not work from here:
+   * resolveExact parses the payload column and does not return `source`, which
+   * lives in its own column, so there is no way to tell our own canonical row from
+   * an operator's. It is also unnecessary - the generator now always writes the
+   * pricing policy, so a catalog imported from here on gets a usable entry the
+   * first time.
+   */
+  private async publishMissingRules(
+    rulesetId: string,
+    catalogSha256: string,
+  ): Promise<{ rules: RecommendationEconomyRulesV1; created: boolean }> {
+    const existing = await this.economyRulesStore.resolveExact(rulesetId, catalogSha256);
+    if (existing) return { rules: existing, created: false };
+    const rules = createCanonicalEconomyRulesV1(rulesetId, catalogSha256);
+    await this.publishEconomyRules({
+      snapshotId: `canonical:${rulesetId}:${catalogSha256.slice(0, 16)}`,
+      source: 'canonical-deadlock-universal-v1',
+      verifiedAt: new Date(),
+      rules,
+    });
+    this.bootstrapEconomyRulesCount += 1;
+    return { rules, created: true };
   }
 
   async publishEconomyRules(input: PublishRecommendationEconomyRulesV1Input): Promise<void> {

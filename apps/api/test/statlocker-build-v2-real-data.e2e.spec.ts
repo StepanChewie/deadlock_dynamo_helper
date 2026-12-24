@@ -35,7 +35,7 @@ import { BuildItemUtilityV2Service } from '../src/statlocker-adaptive/build-item
 import { EnemyThreatV1Service } from '../src/statlocker-adaptive/enemy-threat-v1.service';
 import { FamilyFirstFullBuildResolverV2Service } from '../src/statlocker-adaptive/family-first-full-build-resolver-v2.service';
 import { MatchupCandidateDiscoveryV2Service } from '../src/statlocker-adaptive/matchup-candidate-discovery-v2.service';
-import { STATLOCKER_HERO_POOL_V1 } from '../src/statlocker-adaptive/statlocker-hero-pool';
+import { HERO_REFERENCE_SEED } from '../src/deadlock-live/reference-data.seed';
 import { ThreatWeightedMatchupV1Service } from '../src/statlocker-adaptive/threat-weighted-matchup-v1.service';
 import { toStatlockerBuildProfileV2 } from '../src/statlocker-adaptive/statlocker-build-profile-v2';
 
@@ -75,6 +75,8 @@ const CONFIRMED_TERMINAL_EXPECTED_UPGRADE_COST: Record<number, number> = {
   112198670: 800,
   3791587546: 1600,
   1193964439: 2400,
+  709540378: 2400,
+  3190916303: 2400,
 };
 
 interface ApprovedBillyGoldenV2 {
@@ -416,7 +418,7 @@ function renderReport(input: {
   stages: readonly BuildDecisionTraceStageV2[];
 }): string {
   const names = new Map(input.fixture.catalog.items.map((catalogItem) => [catalogItem.itemId, catalogItem.name]));
-  const heroNames = new Map(STATLOCKER_HERO_POOL_V1.map((hero) => [hero.heroId, hero.name]));
+  const heroNames = new Map<number, string>(HERO_REFERENCE_SEED.map((hero) => [hero.hero_id, hero.name]));
   const item = (itemId: number) => `${names.get(itemId) ?? 'Unknown item'} [${itemId}]`;
   const selectedArchetype = input.snapshot.archetypes.find((archetype) => archetype.archetypeId === input.selection.archetypeId);
   const finalInventory = input.result.fullBuild?.steps?.at(-1)?.inventoryAfter ?? input.fixture.request.ownedItemIds;
@@ -641,14 +643,20 @@ describe('Statlocker Build V2 real Billy fixture', () => {
     // component credit) plus the captured recipe topology and costs derive a
     // deterministic upgrade surcharge for every confirmed progression terminal.
     if (!selectedArchetype) throw new Error('selected archetype missing');
+    const selectedTerminalItemIds = new Set(
+      result.fullBuild?.desiredState?.families.map((family) => family.selectedTerminalItemId),
+    );
     const confirmedEdges = (selectedArchetype.families ?? []).flatMap((family) =>
       (family.progressionEdges ?? [])
         .filter((edge) => edge.sourceProfileCount >= 2 && edge.orderConfidence >= 0.65)
+        .filter((edge) => selectedTerminalItemIds.has(edge.toItemId))
         .map((edge) => ({ familyId: family.familyId, ...edge })),
     );
     const confirmedTerminalItemIds = [...new Set(confirmedEdges.map((edge) => edge.toItemId))]
       .sort((left, right) => left - right);
-    expect(confirmedTerminalItemIds).toEqual([112198670, 1193964439, 3791587546]);
+    expect(confirmedTerminalItemIds).toEqual([
+      112198670, 709540378, 1193964439, 3190916303, 3791587546,
+    ]);
     for (const edge of confirmedEdges) {
       expect(edge.evidence).toBe('STATLOCKER_SAME_PROFILE');
       expect(edge.orderedProfileCount).toBe(edge.sourceProfileCount);

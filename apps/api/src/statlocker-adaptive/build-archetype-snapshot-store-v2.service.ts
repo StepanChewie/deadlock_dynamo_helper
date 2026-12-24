@@ -107,6 +107,19 @@ export class BuildArchetypeSnapshotStoreV2Service {
     };
   }
 
+  /**
+   * The newest published snapshot of a hero under any catalog. A catalog import
+   * changes the identity at once, while the archetypes for it are rebuilt hero by
+   * hero; this is what serves the hero in between.
+   */
+  async getNewestForHero(heroId: number): Promise<BuildArchetypeSnapshotV2 | undefined> {
+    const row = await this.dataSource.getRepository(BuildArchetypeSnapshotV2Entity).findOne({
+      where: { heroId, isActive: true },
+      order: { publishedAt: 'DESC', snapshotId: 'DESC' },
+    });
+    return row ? parsePayload(row) : undefined;
+  }
+
   async getActive(identity: BuildArchetypeSnapshotIdentityV2): Promise<BuildArchetypeSnapshotV2> {
     const normalized = normalizeIdentity(identity);
     const repository = this.dataSource.getRepository(BuildArchetypeSnapshotV2Entity);

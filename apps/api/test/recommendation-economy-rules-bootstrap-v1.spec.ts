@@ -121,4 +121,37 @@ describe('RecommendationEconomyRulesBootstrapV1Service', () => {
     expect(resolveExact).not.toHaveBeenCalled();
     expect(economyRulesStore.publish).not.toHaveBeenCalled();
   });
+
+  describe('ensureRules', () => {
+    const sha = 'f5226f2e89233f2671b3ae041734e3679fa37accf5226f2e89233f2671b3ae04';
+
+    // The catalog refresh runs every 15 minutes, the bootstrap only at startup.
+    it('publishes and returns canonical rules for a catalog imported after startup', async () => {
+      const { service, economyRulesStore } = createService([], jest.fn().mockResolvedValue(undefined));
+
+      const rules = await service.ensureRules('client-6694', sha);
+
+      expect(rules).toMatchObject({ rulesetId: 'client-6694', catalogSha256: sha });
+      expect(rules.upgradePricingPolicy?.componentCreditRatio).toBe(1);
+      expect(economyRulesStore.publish).toHaveBeenCalledWith(expect.objectContaining({
+        snapshotId: `canonical:client-6694:${sha.slice(0, 16)}`,
+      }));
+    });
+
+    it('returns the published rules untouched when the catalog already has them', async () => {
+      const existing = { rulesetId: 'client-6694', source: 'operator' };
+      const { service, economyRulesStore } = createService([], jest.fn().mockResolvedValue(existing));
+
+      await expect(service.ensureRules('client-6694', sha)).resolves.toBe(existing);
+      expect(economyRulesStore.publish).not.toHaveBeenCalled();
+    });
+
+    it('still returns usable rules when they cannot be saved', async () => {
+      const { service, economyRulesStore } = createService([], jest.fn().mockResolvedValue(undefined));
+      economyRulesStore.publish.mockRejectedValue(new Error('db down'));
+
+      await expect(service.ensureRules('client-6694', sha)).resolves.toMatchObject({ rulesetId: 'client-6694' });
+      expect(service.getStatus().lastError).toBe('db down');
+    });
+  });
 });

@@ -2,7 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { HERO_REFERENCE_SEED } from '../deadlock-live/reference-data.seed';
+import { referenceHeroName } from '../deadlock-live/reference-names';
 import { StatlockerDatasetV1 } from './statlocker-adaptive.types';
 
 export const STATLOCKER_BROWSER_LAUNCHER_V1 = Symbol('STATLOCKER_BROWSER_LAUNCHER_V1');
@@ -474,7 +474,7 @@ function buildDatasetPath(target: StatlockerCollectionTargetV1, statlockerPatchI
   }
   if (target.dataset === 'WPA_FILTERED_ITEMS') {
     const heroId = requirePositiveInteger(target.heroId, target.dataset, 'heroId');
-    const heroName = HERO_NAME_BY_ID.get(heroId);
+    const heroName = referenceHeroName(heroId);
     if (!heroName) throw new StatlockerCollectionError(`Unknown Statlocker hero id ${heroId}`);
     return [
       '/api/info/wpa-filtered-items',
@@ -527,10 +527,6 @@ function cleanPatchId(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.trim().length === 0) return undefined;
   return value.trim().replace(/^patch_/i, '');
 }
-
-const HERO_NAME_BY_ID = new Map<number, string>(
-  HERO_REFERENCE_SEED.map((hero) => [hero.hero_id, hero.name] as const),
-);
 
 function looksLikeAccessWall(value: unknown): boolean {  const text = typeof value === 'string' ? value : safeStringify(value);
   return /captcha|login wall|sign in|access denied|authentication required/i.test(text);

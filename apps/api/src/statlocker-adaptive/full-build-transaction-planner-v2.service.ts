@@ -37,16 +37,19 @@ interface PendingFamilyProgressionV2 {
   desiredFamily: DesiredFamilyStateV2;
   family: BuildArchetypeFamilyV2;
   path: readonly number[];
+  /** Path steps bought only because a later upgrade consumes them next to the confirmed item. */
+  componentItemIds: ReadonlySet<number>;
+  /** Everything each upgrade step of the path consumes, by the item it produces. */
+  consumedByTargetItemId: ReadonlyMap<number, readonly number[]>;
   timingByItemId: ReadonlyMap<number, number>;
   nextIndex: number;
   blocked: boolean;
 }
 
-interface ConfirmedProgressionPathV2 {
-  heldItemId?: number;
-  path: readonly number[];
-  timingByItemId: ReadonlyMap<number, number>;
-}
+type ConfirmedProgressionPathV2 = Pick<
+  PendingFamilyProgressionV2,
+  'path' | 'componentItemIds' | 'consumedByTargetItemId' | 'timingByItemId'
+> & { heldItemId?: number };
 
 @Injectable()
 export class FullBuildTransactionPlannerV2Service {
@@ -86,6 +89,8 @@ export class FullBuildTransactionPlannerV2Service {
           desiredFamily,
           family,
           path: confirmed.path,
+          componentItemIds: confirmed.componentItemIds,
+          consumedByTargetItemId: confirmed.consumedByTargetItemId,
           timingByItemId: confirmed.timingByItemId,
           nextIndex: confirmed.heldItemId === undefined ? 0 : 1,
           blocked: false,
@@ -114,6 +119,8 @@ export class FullBuildTransactionPlannerV2Service {
         desiredFamily,
         family,
         path: [desiredFamily.selectedTerminalItemId],
+        componentItemIds: new Set(),
+        consumedByTargetItemId: new Map(),
         timingByItemId: new Map([[desiredFamily.selectedTerminalItemId, standaloneTiming]]),
         nextIndex: 0,
         blocked: false,
@@ -121,15 +128,16 @@ export class FullBuildTransactionPlannerV2Service {
     }
 
     while (true) {
-      const next = pending
+      const open = pending
         .filter((entry) => !entry.blocked && entry.nextIndex < entry.path.length)
-        .sort(comparePendingProgressions)[0];
-      if (!next) break;
+        .sort(comparePendingProgressions);
+      if (open.length === 0) break;
+      const next = progressionNeedingFreeSlots(open, input.capacity - projectedInventory.length) ?? open[0];
 
       const buyItemId = next.path[next.nextIndex];
       let action: FullBuildTransitionIntentV2 | undefined;
 
-      if (next.nextIndex === 0) {
+      if (next.nextIndex === 0 || next.componentItemIds.has(buyItemId)) {
         // A standalone goal whose mechanics recipe consumes an already-held
         // component executes as an in-place UPGRADE: the component's slot is
         // reused, no replacement runs, and the component never counts as an
@@ -162,17 +170,13 @@ export class FullBuildTransactionPlannerV2Service {
           action = {
             action: 'BUY',
             buyItemId,
-            reasonCodes: ['FAMILY_ENTRY_PURCHASE'],
+            reasonCodes: [next.nextIndex === 0 ? 'FAMILY_ENTRY_PURCHASE' : 'UPGRADE_COMPONENT_PURCHASE'],
           };
         }
       } else {
-        const previousItemId = next.path[next.nextIndex - 1];
-        const recipe = executableOneSlotRecipe(
-          buyItemId,
-          previousItemId,
-          projectedInventory,
-          input.itemGraph,
-          input.rulesetId,
+        const recipe = upgradeRecipes(buyItemId, input.itemGraph, input.rulesetId).find((candidate) =>
+          sameItemIds(candidate.consumedItemIds, next.consumedByTargetItemId.get(buyItemId) ?? [])
+            && candidate.consumedItemIds.every((itemId) => projectedInventory.includes(itemId)),
         );
         if (!recipe) {
           reasonCodes.add('CONFIRMED_PROGRESSION_RECIPE_UNAVAILABLE');
@@ -237,6 +241,7 @@ export class FullBuildTransactionPlannerV2Service {
       buyItemId,
       projectedInventoryItemIds: projectedInventory,
       activeProgressionProtectedItemIds: activeProgressionProtectedItemIds(pending, projectedInventory),
+      initialInventoryItemIds: input.currentInventoryItemIds,
       itemGraph: input.itemGraph,
       rulesetId: input.rulesetId,
       context: input.replacementContext ?? emptyReplacementContext(),
@@ -310,11 +315,37 @@ function comparePendingProgressions(
 }
 
 /**
+ * An upgrade consuming several components needs all of them held at once, one slot
+ * more than its result. When the purchase that is due first would take a slot such
+ * an upgrade still needs, the upgrade goes first.
+ */
+function progressionNeedingFreeSlots(
+  open: readonly PendingFamilyProgressionV2[],
+  freeSlots: number,
+): PendingFamilyProgressionV2 | undefined {
+  if (!isPurchaseStep(open[0], open[0].nextIndex)) return undefined;
+  return open.find((entry) => {
+    const purchases = remainingComponentPurchases(entry);
+    return purchases !== undefined && purchases <= freeSlots && freeSlots - 1 < purchases;
+  });
+}
+
+function isPurchaseStep(entry: PendingFamilyProgressionV2, index: number): boolean {
+  return index === 0 || entry.componentItemIds.has(entry.path[index]);
+}
+
+/** Purchases left before the next upgrade; undefined unless that upgrade needs several components. */
+function remainingComponentPurchases(entry: PendingFamilyProgressionV2): number | undefined {
+  let index = entry.nextIndex;
+  while (index < entry.path.length && isPurchaseStep(entry, index)) index += 1;
+  const consumed = entry.consumedByTargetItemId.get(entry.path[index]) ?? [];
+  return consumed.length > 1 ? index - entry.nextIndex : undefined;
+}
+
+/**
  * Held items that a still-pending confirmed progression consumes at a future
- * accepted edge/UPGRADE step: every non-blocked pending goal contributes the
- * from-items of its remaining confirmed steps when they are currently held.
- * Held items that are not such sources stay unprotected even when they are
- * components that were already consumed elsewhere.
+ * UPGRADE step. Held items that are not such sources stay unprotected even when
+ * they are components that were already consumed elsewhere.
  */
 function activeProgressionProtectedItemIds(
   pending: readonly PendingFamilyProgressionV2[],
@@ -323,14 +354,10 @@ function activeProgressionProtectedItemIds(
   const protectedIds = new Set<number>();
   for (const entry of pending) {
     if (entry.blocked) continue;
-    const edges = entry.family.progressionEdges ?? [];
-    if (edges.length === 0) continue;
-    for (let index = Math.max(1, entry.nextIndex); index < entry.path.length; index += 1) {
-      const consumedItemId = entry.path[index - 1];
-      const edge = edges.find((candidate) =>
-        candidate.fromItemId === consumedItemId && candidate.toItemId === entry.path[index],
-      );
-      if (edge && projectedInventory.includes(consumedItemId)) protectedIds.add(consumedItemId);
+    for (const targetItemId of entry.path.slice(entry.nextIndex)) {
+      for (const itemId of entry.consumedByTargetItemId.get(targetItemId) ?? []) {
+        if (projectedInventory.includes(itemId)) protectedIds.add(itemId);
+      }
     }
   }
   return protectedIds;
@@ -404,7 +431,9 @@ function findConfirmedProgressionPath(
     .filter((itemId) => inventoryItemIds.includes(itemId) && itemId !== terminalItemId)
     .map((itemId) => ({
       itemId,
-      path: shortestConfirmedExecutablePath(itemId, terminalItemId, edges, itemGraph, rulesetId),
+      path: shortestConfirmedExecutablePath(
+        itemId, terminalItemId, edges, inventoryItemIds, itemGraph, rulesetId,
+      ),
     }))
     .filter((entry): entry is { itemId: number; path: number[] } => Boolean(entry.path))
     .sort((left, right) => left.path.length - right.path.length || left.itemId - right.itemId);
@@ -413,8 +442,7 @@ function findConfirmedProgressionPath(
     const selected = heldCandidates[0];
     return {
       heldItemId: selected.itemId,
-      path: selected.path,
-      timingByItemId: timingMapForPath(selected.path, edges),
+      ...withRecipeComponents(selected.path, edges, inventoryItemIds, itemGraph, rulesetId),
     };
   }
 
@@ -434,13 +462,13 @@ function findConfirmedProgressionPath(
       rootItemId,
       terminalItemId,
       edges,
+      inventoryItemIds,
       itemGraph,
       rulesetId,
     );
     if (!path) continue;
     return {
-      path,
-      timingByItemId: timingMapForPath(path, edges),
+      ...withRecipeComponents(path, edges, inventoryItemIds, itemGraph, rulesetId),
     };
   }
 
@@ -468,6 +496,7 @@ function shortestConfirmedExecutablePath(
   startItemId: number,
   targetItemId: number,
   edges: readonly BuildObservedProgressionEdgeV2[],
+  inventoryItemIds: readonly number[],
   itemGraph: RecommendationItemGraph,
   rulesetId: string,
 ): number[] | undefined {
@@ -482,7 +511,7 @@ function shortestConfirmedExecutablePath(
       .sort((left, right) => left.toItemId - right.toItemId);
     for (const edge of nextEdges) {
       if (visited.has(edge.toItemId)) continue;
-      if (!executableOneSlotRecipe(edge.toItemId, current, [current], itemGraph, rulesetId)) continue;
+      if (!obtainableRecipe(edge.toItemId, current, inventoryItemIds, itemGraph, rulesetId)) continue;
       visited.add(edge.toItemId);
       queue.push([...path, edge.toItemId]);
     }
@@ -518,20 +547,66 @@ function confirmedStartTiming(
     .sort((a, b) => a - b)[0] ?? Number.MAX_SAFE_INTEGER;
 }
 
-function executableOneSlotRecipe(
+/**
+ * Expands a confirmed path with the components its recipes need besides the
+ * confirmed item, each as a purchase right before the upgrade that consumes it.
+ */
+function withRecipeComponents(
+  path: readonly number[],
+  edges: readonly BuildObservedProgressionEdgeV2[],
+  inventoryItemIds: readonly number[],
+  itemGraph: RecommendationItemGraph,
+  rulesetId: string,
+): Omit<ConfirmedProgressionPathV2, 'heldItemId'> {
+  const timingByItemId = new Map(timingMapForPath(path, edges));
+  const consumedByTargetItemId = new Map<number, readonly number[]>();
+  const componentItemIds = new Set<number>();
+  const expanded = [path[0]];
+  for (let index = 1; index < path.length; index += 1) {
+    const fromItemId = path[index - 1];
+    const toItemId = path[index];
+    const consumed = obtainableRecipe(toItemId, fromItemId, inventoryItemIds, itemGraph, rulesetId)
+      ?.consumedItemIds ?? [fromItemId];
+    consumedByTargetItemId.set(toItemId, consumed);
+    for (const itemId of consumed) {
+      if (itemId === fromItemId || inventoryItemIds.includes(itemId)) continue;
+      componentItemIds.add(itemId);
+      expanded.push(itemId);
+      const observed = edges.find((edge) => edge.fromItemId === itemId && edge.toItemId === toItemId);
+      timingByItemId.set(
+        itemId,
+        observed?.timing.fromMedianBuyTimeS ?? timingByItemId.get(fromItemId) ?? Number.MAX_SAFE_INTEGER,
+      );
+    }
+    expanded.push(toItemId);
+  }
+  return { path: expanded, componentItemIds, consumedByTargetItemId, timingByItemId };
+}
+
+function upgradeRecipes(buyItemId: number, itemGraph: RecommendationItemGraph, rulesetId: string) {
+  const item = itemGraph.getItem(buyItemId);
+  if (!item || !item.availableRulesetIds.includes(rulesetId)) return [];
+  return itemGraph.getExecutableUpgradeRecipes(buyItemId);
+}
+
+/** Cheapest-by-slots recipe consuming `fromItemId` whose other components are held or directly purchasable. */
+function obtainableRecipe(
   buyItemId: number,
-  consumedItemId: number,
+  fromItemId: number,
   inventoryItemIds: readonly number[],
   itemGraph: RecommendationItemGraph,
   rulesetId: string,
 ) {
-  const item = itemGraph.getItem(buyItemId);
-  if (!item || !item.availableRulesetIds.includes(rulesetId)) return undefined;
-  return itemGraph.getExecutableUpgradeRecipes(buyItemId).find((recipe) =>
-    recipe.consumedItemIds.length === 1
-      && recipe.consumedItemIds[0] === consumedItemId
-      && inventoryItemIds.includes(consumedItemId),
-  );
+  return upgradeRecipes(buyItemId, itemGraph, rulesetId)
+    .filter((recipe) =>
+      recipe.consumedItemIds.includes(fromItemId)
+        && recipe.consumedItemIds.every((itemId) =>
+          itemId === fromItemId
+            || inventoryItemIds.includes(itemId)
+            || verifiedDirectPurchasable(itemId, itemGraph, rulesetId),
+        ),
+    )
+    .sort((left, right) => left.consumedItemIds.length - right.consumedItemIds.length)[0];
 }
 
 function executableUpgradeFromHeldComponents(
@@ -540,18 +615,14 @@ function executableUpgradeFromHeldComponents(
   itemGraph: RecommendationItemGraph,
   rulesetId: string,
 ) {
-  for (const recipe of itemGraph.getExecutableUpgradeRecipes(buyItemId)) {
-    if (recipe.consumedItemIds.length !== 1) continue;
-    const executable = executableOneSlotRecipe(
-      buyItemId,
-      recipe.consumedItemIds[0],
-      inventoryItemIds,
-      itemGraph,
-      rulesetId,
-    );
-    if (executable) return executable;
-  }
-  return undefined;
+  return upgradeRecipes(buyItemId, itemGraph, rulesetId).find((recipe) =>
+    recipe.consumedItemIds.length > 0
+      && recipe.consumedItemIds.every((itemId) => inventoryItemIds.includes(itemId)),
+  );
+}
+
+function sameItemIds(left: readonly number[], right: readonly number[]): boolean {
+  return left.length === right.length && left.every((itemId) => right.includes(itemId));
 }
 
 function verifiedDirectPurchasable(

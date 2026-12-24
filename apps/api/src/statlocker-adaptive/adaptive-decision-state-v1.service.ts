@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import {
@@ -27,6 +27,7 @@ import {
   deriveAdaptiveSlotStateV1,
   slotRulesFromEconomyRulesV1,
 } from './adaptive-economy-v1';
+import { RecommendationEconomyRulesBootstrapV1Service } from './recommendation-economy-rules-bootstrap-v1.service';
 import { RecommendationEconomyRulesStoreV1Service } from './recommendation-economy-rules-store-v1.service';
 
 export interface AdaptiveEnemyHeroV1 {
@@ -91,6 +92,7 @@ export class AdaptiveDecisionStateV1Service {
     @InjectRepository(RecommendationItemCatalogRecipeV1)
     private readonly recipeRepo: Repository<RecommendationItemCatalogRecipeV1>,
     private readonly economyRulesStore: RecommendationEconomyRulesStoreV1Service,
+    @Optional() private readonly economyRulesBootstrap?: RecommendationEconomyRulesBootstrapV1Service,
   ) {}
 
   async build(matchId: string, requestedLocalSteamId?: string): Promise<AdaptiveDecisionStateV1> {
@@ -117,9 +119,12 @@ export class AdaptiveDecisionStateV1Service {
     ]);
 
     const expectedRulesetId = catalogRulesetId(version);
-    const pinnedEconomyRules = expectedRulesetId && typeof (this.economyRulesStore as any).resolveExact === 'function'
+    const publishedEconomyRules = expectedRulesetId && typeof (this.economyRulesStore as any).resolveExact === 'function'
       ? await (this.economyRulesStore as any).resolveExact(expectedRulesetId, version.payloadSha256)
       : undefined;
+    const pinnedEconomyRules = publishedEconomyRules ?? (expectedRulesetId
+      ? await this.economyRulesBootstrap?.ensureRules(expectedRulesetId, version.payloadSha256)
+      : undefined);
     const catalog = buildRecommendationRulesetCatalogV1({
       version: {
         catalogVersionId: version.catalogVersionId,

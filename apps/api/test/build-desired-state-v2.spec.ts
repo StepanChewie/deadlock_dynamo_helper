@@ -3,6 +3,7 @@ import {
   BuildArchetypeV2,
 } from '../src/statlocker-adaptive/build-archetype-v2';
 import { BuildDesiredStateV2Service } from '../src/statlocker-adaptive/build-desired-state-v2.service';
+import { StatlockerWpaPatchDataV1 } from '../src/statlocker-adaptive/statlocker-adaptive.types';
 import { StatlockerVsHeroWpaAggregateSourceV1 } from '../src/statlocker-adaptive/statlocker-vs-hero-wpa-repository-v1.service';
 import { ThreatWeightedMatchupV1Service } from '../src/statlocker-adaptive/threat-weighted-matchup-v1.service';
 
@@ -95,15 +96,35 @@ function wpa(itemId: number, deltaWpa: number, count = 10_000): StatlockerVsHero
   return { heroId: 72, enemyHeroId: 6, itemId, deltaWpa, count };
 }
 
+interface FlexInvestment {
+  slotTypeByItemId: (itemId: number) => 'weapon' | 'vitality' | 'spirit' | undefined;
+  costByItemId: (itemId: number) => number | undefined;
+  currentValueByType: Readonly<Record<'weapon' | 'vitality' | 'spirit', number>>;
+}
+
+function popular(
+  entry: BuildArchetypeFamilyV2,
+  profileCoverage: number,
+  purchaseRate: number,
+): BuildArchetypeFamilyV2 {
+  return { ...entry, profileCoverage, purchaseRate };
+}
+
+function generalWpa(rows: readonly [itemId: number, meanWpa: number][]): StatlockerWpaPatchDataV1 {
+  return {
+    patchId: 'p1',
+    items: rows.map(([itemId, meanWpa]) => ({
+      heroId: 72, itemId, meanWpa, sampleSize: 50_000, gameState: {}, purchaseTiming: {},
+    })) as unknown as StatlockerWpaPatchDataV1['items'],
+  };
+}
+
 function resolve(
   value: BuildArchetypeV2,
   rows: readonly StatlockerVsHeroWpaAggregateSourceV1[],
   flexGoalCapacity?: number,
-  flexInvestment?: {
-    slotTypeByItemId: (itemId: number) => 'weapon' | 'vitality' | 'spirit' | undefined;
-    costByItemId: (itemId: number) => number | undefined;
-    currentValueByType: Readonly<Record<'weapon' | 'vitality' | 'spirit', number>>;
-  },
+  flexInvestment?: FlexInvestment,
+  wpaPatchData?: StatlockerWpaPatchDataV1,
 ) {
   return new BuildDesiredStateV2Service(new ThreatWeightedMatchupV1Service()).resolve({
     heroId: 72,
@@ -113,6 +134,7 @@ function resolve(
     vsHeroRows: rows,
     ...(flexGoalCapacity === undefined ? {} : { flexGoalCapacity }),
     ...(flexInvestment === undefined ? {} : { flexInvestment }),
+    ...(wpaPatchData === undefined ? {} : { wpaPatchData }),
   });
 }
 
@@ -258,8 +280,8 @@ describe('BuildDesiredStateV2Service', () => {
 
     // weakEvidence has no rows (confidence 0); negativeWpa has confident rows
     // but negative matchup WPA, so both fail the SITUATIONAL gate yet remain
-    // real captured families eligible for the provisional flex fill. Flex
-    // order follows purchase time: 6300 (1500s) before 6200 (2200s).
+    // real captured families eligible for the provisional flex fill. They are
+    // equally popular, so the measured disadvantage puts 6300 last.
     const result = resolve(
       value,
       [wpa(6101, 0.1), wpa(6301, -0.05)],
@@ -272,7 +294,7 @@ describe('BuildDesiredStateV2Service', () => {
       'SITUATIONAL_MATCHUP_SELECTED',
     ]);
     const flex = result.families.slice(2);
-    expect(flex.map((entry) => entry.familyId)).toEqual([6300, 6200]);
+    expect(flex.map((entry) => entry.familyId)).toEqual([6200, 6300]);
     expect(flex.map((entry) => entry.goalKind)).toEqual(['FLEX_PROVISIONAL', 'FLEX_PROVISIONAL']);
     expect(flex.map((entry) => entry.selectedTerminalKind)).toEqual(['DEFAULT_TERMINAL', 'DEFAULT_TERMINAL']);
     for (const entry of flex) {
@@ -340,7 +362,7 @@ describe('BuildDesiredStateV2Service', () => {
     }
   });
 
-  it('ranks non-closing flex items best-of-worst by matchup WPA instead of purchase timing', () => {
+  it('settles equally popular flex items by matchup WPA instead of purchase timing', () => {
     const required = family(7700, 7701);
     // worse WPA has the earlier purchase timing, so a timing-first order would
     // pick it first; best-of-worst must invert that.
@@ -362,28 +384,6 @@ describe('BuildDesiredStateV2Service', () => {
 
     const flex = result.families.slice(1);
     expect(flex.map((entry) => entry.familyId)).toEqual([7900, 7800]);
-  });
-
-  it('never lets a zero-evidence flex item outrank an evidenced-but-negative one', () => {
-    const required = family(8300, 8301);
-    const noRows = family(8400, 8401, undefined, 'SITUATIONAL', 1_000);
-    const measuredNegative = family(8500, 8501, undefined, 'SITUATIONAL', 2_200);
-    const value = archetype([required, noRows, measuredNegative]);
-    const flexInvestment = {
-      slotTypeByItemId: () => 'weapon' as const,
-      costByItemId: () => 100,
-      currentValueByType: { weapon: 0, vitality: 0, spirit: 0 },
-    };
-
-    const result = resolve(
-      value,
-      [wpa(8501, -0.02)],
-      3,
-      flexInvestment,
-    );
-
-    const flex = result.families.slice(1);
-    expect(flex.map((entry) => entry.familyId)).toEqual([8500, 8400]);
   });
 
   it('treats only exact top-up purchases as invest closers and never a big overshooting item', () => {
@@ -410,19 +410,55 @@ describe('BuildDesiredStateV2Service', () => {
     expect(flex.map((entry) => entry.familyId)).toEqual([8800, 8700]);
   });
 
-  it('still ranks flex by purchase timing when no investment context is supplied', () => {
-    const required = family(8000, 8001);
-    const laterTiming = family(8100, 8101, undefined, 'SITUATIONAL', 2_200);
-    const earlierTiming = family(8200, 8201, undefined, 'SITUATIONAL', 1_000);
-    const value = archetype([required, laterTiming, earlierTiming]);
+  describe('selection value', () => {
+    const selectedIds = (result: ReturnType<typeof resolve>) => result.families.map((entry) => entry.familyId);
 
-    const result = resolve(
-      value,
-      [wpa(8101, -0.06), wpa(8201, -0.02)],
-      3,
-    );
+    it('prefers the item top players buy over one with a small matchup edge', () => {
+      const bought = popular(family(8100, 8101, undefined, 'SITUATIONAL'), 0.8, 0.7);
+      const niche = popular(family(8200, 8201, undefined, 'SITUATIONAL'), 0.2, 0.3);
 
-    const flex = result.families.slice(1);
-    expect(flex.map((entry) => entry.familyId)).toEqual([8200, 8100]);
+      const result = resolve(archetype([niche, bought]), [wpa(8101, -0.001), wpa(8201, 0.004)], 1);
+
+      expect(selectedIds(result)).toEqual([8100]);
+    });
+
+    it('lets a popular SITUATIONAL family take the slot of a weaker OPTIONAL one', () => {
+      const optional = popular(family(8300, 8301, undefined, 'OPTIONAL'), 0.4, 0.4);
+      const situational = popular(family(8400, 8401, undefined, 'SITUATIONAL'), 0.9, 0.5);
+
+      expect(selectedIds(resolve(archetype([optional, situational]), [], 1))).toEqual([8400]);
+    });
+
+    it('uses general item strength between items of similar popularity', () => {
+      const weak = popular(family(8500, 8501, undefined, 'OPTIONAL'), 0.6, 0.60);
+      const strong = popular(family(8600, 8601, undefined, 'OPTIONAL'), 0.6, 0.55);
+      const value = archetype([weak, strong]);
+
+      expect(selectedIds(resolve(value, [], 1))).toEqual([8500]);
+      expect(selectedIds(resolve(value, [], 1, undefined, generalWpa([[8501, 0], [8601, 0.02]])))).toEqual([8600]);
+    });
+
+    it('fills exactly the slots mandatory goals leave free', () => {
+      const required = [1, 2, 3].map((index) => family(8700 + index, 8800 + index));
+      const optional = [1, 2, 3].map((index) => family(8900 + index, 9000 + index, undefined, 'OPTIONAL'));
+
+      const result = resolve(archetype([...required, ...optional]), [], 5);
+
+      expect(result.families.map((entry) => entry.goalKind)).toEqual([
+        'REQUIRED', 'REQUIRED', 'REQUIRED', 'OPTIONAL', 'OPTIONAL',
+      ]);
+    });
+
+    it('never lets an invest closer push out a non-flex item', () => {
+      const optional = popular(family(9100, 9101, undefined, 'OPTIONAL'), 0.7, 0.7);
+      const closer = popular(family(9200, 9201, undefined, 'SITUATIONAL'), 0.1, 0.1);
+      const investment: FlexInvestment = {
+        slotTypeByItemId: () => 'spirit',
+        costByItemId: () => 3_000,
+        currentValueByType: { weapon: 0, vitality: 0, spirit: 1_800 },
+      };
+
+      expect(selectedIds(resolve(archetype([optional, closer]), [], 1, investment))).toEqual([9100]);
+    });
   });
 });

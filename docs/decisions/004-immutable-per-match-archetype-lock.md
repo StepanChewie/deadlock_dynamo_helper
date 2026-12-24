@@ -39,3 +39,8 @@ The threat-weighted WPA design (2026-09-09) established that skeleton/consensus 
 - Matchup intelligence lives inside the fixed skeleton: situational/outside-archetype items are discovered from the wider legal item universe only when they are materially and credibly better and do not destroy build coherence.
 - Enemy threat weighting derives from several live signals (souls share, damage, kills/assists, deaths, level); missing metrics degrade to neutral weighting instead of invented confidence.
 - A wrong early archetype choice lasts the whole match — archetype-selection quality gates (ADR-003 publication gates) are the compensating control.
+
+## Amendment, 2026-12-24
+
+- **Consensus by default.** A hero gets one archetype mined from all captured profiles. A separate archetype needs at least 4 similar profiles (`minSplitClusterSize`); smaller groups stay in the consensus. Archetypes built from two or three profiles matched held-out players worse than the consensus did.
+- **A catalog import does not end the lock.** The locked archetype, or for a new match the hero's newest one, stays in use under a new item catalog while every item it can ask for is still sold there. The answer carries `ARCHETYPE_FROM_PREVIOUS_CATALOG`. Before, an import mid-match left the player without a build until the end of the match. If an item is gone, the lock fails closed with `LOCKED_ARCHETYPE_CATALOG_MISMATCH`.
