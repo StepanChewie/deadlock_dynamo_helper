@@ -450,18 +450,45 @@ function resolveRouteLimit(container: HTMLElement): number {
 function renderPurchaseRoute(rows: readonly AdaptivePurchaseRouteRow[], containerId: string): void {
   const container = document.getElementById(containerId);
   if (!container) return;
-  container.replaceChildren(...rows.map(createPurchaseRow));
+
+  // Updated in place. Rebuilding the rows on every poll reloads the item artwork,
+  // which the player sees as flickering icons.
+  const reusable = new Map<number, HTMLElement[]>();
+  for (const row of Array.from(container.children) as HTMLElement[]) {
+    const itemId = rowItemIds.get(row);
+    if (itemId === undefined) row.remove();
+    else reusable.set(itemId, [...(reusable.get(itemId) ?? []), row]);
+  }
+
+  const next = rows.map((planned) => {
+    const row = reusable.get(planned.item.id)?.shift() ?? createPurchaseRow(planned);
+    updatePurchaseRow(row, planned);
+    return row;
+  });
+
+  for (const row of [...reusable.values()].flat()) row.remove();
+  next.forEach((row, index) => {
+    const occupant = container.children[index] ?? null;
+    if (occupant !== row) container.insertBefore(row, occupant);
+  });
+}
+
+/** Item shown by each rendered row; its name, artwork, price and slot never change. */
+const rowItemIds = new WeakMap<Element, number>();
+
+function updatePurchaseRow(row: HTMLElement, planned: AdaptivePurchaseRouteRow): void {
+  row.className = `purchase-row slot-${planned.item.slot}${planned.isCurrent ? ' is-current' : ''}`;
+  row.setAttribute('data-plan-action-id', planned.planActionId);
+  row.setAttribute('data-current', String(planned.isCurrent));
+  row.children[0].textContent = String(planned.position);
 }
 
 function createPurchaseRow(planned: AdaptivePurchaseRouteRow): HTMLElement {
   const row = document.createElement('div');
-  row.className = `purchase-row slot-${planned.item.slot}${planned.isCurrent ? ' is-current' : ''}`;
-  row.setAttribute('data-plan-action-id', planned.planActionId);
-  row.setAttribute('data-current', String(planned.isCurrent));
+  rowItemIds.set(row, planned.item.id);
 
   const position = document.createElement('span');
   position.className = 'purchase-position';
-  position.textContent = String(planned.position);
 
   const art = document.createElement('span');
   art.className = 'item-art';
