@@ -107,6 +107,21 @@ for (const [name, windowConfig] of Object.entries(manifest.data?.windows ?? {}))
   if(windowConfig.in_game_only) assert(windowConfig.native_window !== true, name + ' overlays must not use native CEF.');
 }
 
+const uninstall = manifest.data?.uninstall_window;
+assert(
+  uninstall?.file === 'uninstall.html' && fs.existsSync(path.join(publicDir, 'uninstall.html')) &&
+    fs.existsSync(path.join(publicDir, 'uninstall.js')),
+  'The optional uninstall survey requires both packaged background files.',
+);
+assert(
+  Number.isInteger(uninstall?.required_runtime) && uninstall.required_runtime >= 1000 && uninstall.required_runtime <= 2000,
+  'Uninstall may reserve at most two seconds for the browser handoff.',
+);
+assert(
+  !Object.values(manifest.data?.windows ?? {}).some((windowConfig) => windowConfig.file === uninstall?.file),
+  'The survey runner must not be a normal app window.',
+);
+
 const externalMatches = manifest.data?.externally_connectable?.matches;
 assert(
   Array.isArray(externalMatches) &&

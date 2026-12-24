@@ -24,9 +24,13 @@ const assert = require('node:assert/strict');
         });
       if (
         u.origin === 'http://local.test' &&
-        ['/desktop.html', '/in_game.html', '/dist/index.js'].includes(
-          u.pathname,
-        )
+        [
+          '/desktop.html',
+          '/in_game.html',
+          '/dist/index.js',
+          '/uninstall.html',
+          '/uninstall.js',
+        ].includes(u.pathname)
       ) {
         return r.fulfill({
           contentType: u.pathname.endsWith('.js')
@@ -55,6 +59,7 @@ const assert = require('node:assert/strict');
       const qa = (window.qa = {
         ads: [],
         actions: [],
+        surveys: [],
         state: { desktop: 'normal', in_game: 'closed' },
       });
       const defaults = [
@@ -77,6 +82,7 @@ const assert = require('node:assert/strict');
         states.emit({ window_id: id, window_name: id, window_state_ex: s });
       });
       window.overwolf = {
+        utils: { openUrlInDefaultBrowser: (url) => qa.surveys.push(url) },
         windows: {
           getCurrentWindow: (cb) =>
             cb({ success: true, window: { id: current, name: current } }),
@@ -159,6 +165,7 @@ const assert = require('node:assert/strict');
     page.on('pageerror', (e) => errors.push(e.message));
     page.setDefaultTimeout(5000);
     await page.goto('http://local.test/desktop.html');
+    assert.deepEqual(await page.evaluate(() => qa.surveys), []);
     await page
       .getByRole('button', { name: 'Skip', exact: true })
       .first()
@@ -257,9 +264,14 @@ const assert = require('node:assert/strict');
       'Ctrl+Shift+K',
     );
     assert.equal(await page.evaluate(() => qa.ads.length), 0);
+    assert.deepEqual(await page.evaluate(() => qa.surveys), []);
+    await page.goto('http://local.test/uninstall.html');
+    const respondentUrl =
+      'https://docs.google.com/forms/d/e/1FAIpQLSfomJYek7Z_7JoXJFLdWmaBitlT4icOkuCAF9V83kUp02RWNQ/viewform';
+    assert.deepEqual(await page.evaluate(() => qa.surveys), [respondentUrl]);
     assert.deepEqual(errors, []);
     console.log(
-      'PASS production desktop/overlay entry points, rebind/cancel/conflict/reload, native-control calls, 3 viewport layouts, desktop-only ad lifecycle (mocked native SDK)',
+      'PASS production desktop/overlay entry points, rebind/cancel/conflict/reload, native-control calls, 3 viewport layouts, desktop-only ad lifecycle, and one public survey handoff only on uninstall (mocked native SDK)',
     );
   } finally {
     await browser.close();
