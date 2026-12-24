@@ -1,6 +1,6 @@
 # Dynamo Lab — Privacy Policy
 
-**Effective date:** 16 September 2026
+**Effective date:** 24 December 2026
 **Applies to:** the Dynamo Lab Overwolf application and the recommendation service it talks to.
 
 ## Who we are
@@ -25,18 +25,20 @@ Dynamo Lab sends data to its own server in exactly three situations. This list i
 
 ## What Dynamo Lab does not do
 
-- No account, no sign-in, no email address, no password.
+- No Dynamo Lab account or sign-in; the app does not ask for your email address or password.
 - No payment processing. The app is free and carries no paid tier.
-- No advertising identifiers, no third-party analytics, no crash reporting.
+- No app-operated advertising identifiers, third-party analytics or crash reporting. The desktop window uses the managed Overwolf Ads SDK as described below.
 - No access to your chat, your friends list, your files, or your browser history.
 - No reading of your messages on any platform.
 
 ## Third parties
 
-Dynamo Lab does not sell data, and does not share it except as described here.
+Dynamo Lab does not itself sell data, and does not share it except as described here. The third-party services below have their own privacy policies.
 
-- **Overwolf** — the app runs inside Overwolf and uses its game events provider. Overwolf processes data under its own privacy policy.
+- **Overwolf** — the app runs inside Overwolf and uses its game events provider. Overwolf processes data under its own [platform privacy policy](https://legal.overwolf.com/docs/overwolf/platform/platform-privacy-policy/).
+- **Overwolf Ads** — eligible desktop screens use Overwolf's managed advertising SDK. Overwolf and its advertising partners may process advertising/device identifiers, cookies, network information and ad measurement data to deliver and measure ads, as described in the [Overwolf Platform Privacy Policy](https://legal.overwolf.com/docs/overwolf/platform/platform-privacy-policy/) and [Cookies and Similar Technologies Policy](https://legal.overwolf.com/docs/overwolf/cookies-policy/). Dynamo Lab does not pass match IDs, Steam IDs, custom tracking identifiers or survey answers to the ad SDK. No ads run in the in-game overlay. You can manage available advertising privacy choices through Overwolf.
 - **unpkg.com** — item artwork is loaded from this public CDN, so it sees your IP address when the artwork is fetched. If you would rather not make that request, the app falls back to a text placeholder when artwork cannot be loaded.
+- **Google Forms** — when you uninstall Dynamo Lab, Overwolf opens an optional feedback form in your default browser. You can close the tab without answering. The form is not configured to require sign-in or collect email addresses. Dynamo Lab passes only the fixed public survey URL, without Steam IDs, match IDs or other app identifiers. If you submit, your selected reason and optional comments are stored in Google Forms and used by the developer to improve the app. Please do not include personal information in your comments. Google processes normal browser data under its own [privacy policy](https://policies.google.com/privacy).
 - **Discord** — only if you choose to press *Join Discord*. Discord's own privacy policy then applies. Pressing it is entirely optional.
 
 ## How long data is kept
@@ -51,6 +53,7 @@ The app keeps a local diagnostic store on your computer. It is used to show conn
 ## Your choices
 
 - **Skip the feedback prompt.** No vote is recorded.
+- **Close the optional uninstall survey.** No response is recorded unless you submit it.
 - **Do not press *Join Discord*.** Nothing is shared with Discord.
 - **Ask us to delete your match data.** Write to us in the support channel and tell us the match id — the diagnostics block shows it. We will delete the records for that match.
 
